@@ -765,7 +765,8 @@
   window.dataLayer = window.dataLayer || [];
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
-  gtag('config', 'G-KD9ZKZKQFS');
+  // local dev (localhost / 127.0.0.1 / [::1]) sends nothing; the live site is unchanged
+  if (['localhost','127.0.0.1','[::1]'].indexOf(location.hostname) < 0) gtag('config', 'G-KD9ZKZKQFS');
 </script>
 
 <script src="js/core.js"></script>
