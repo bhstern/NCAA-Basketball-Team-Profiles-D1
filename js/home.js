@@ -9,6 +9,7 @@
 // switchTab, homeApplyRoute(params) URL -> state after switchTab (shot-chart pattern).
 
 const HOME_PAGE = 25;
+const TDIR_THUMB = 'logos/teams_thumb/';   // 48px copies of TDIR logos (pipeline/dev/make_logo_thumbs.py); Home only
 const HOME_ALIASES = {        // typed text -> team_name; each target is checked against the data
   'uconn':'Connecticut', 'unc':'North Carolina', 'pitt':'Pittsburgh', 'nova':'Villanova',
   'zags':'Gonzaga', 'ole miss':'Mississippi', 'cal':'California', 'miami':'Miami FL',
@@ -184,7 +185,7 @@ function homeRecords(payload){
   const cols = payload.columns;
   return payload.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 }
-const homeLocal = () => ['localhost', '127.0.0.1', ''].includes(location.hostname);
+const homeLocal = () => isLocalDev() || location.hostname === '';   // h_year test hook: local dev only
 async function homeFetch(url){
   const r = await fetch(url);
   if (!r.ok) throw new Error(url + ' ' + r.status);
@@ -265,7 +266,9 @@ function homeOpenTeam(name){
 }
 function homeTeamCell(r){
   return `<div style="display:flex;align-items:center;gap:6px">`
-    + `<img src="${TDIR}${sf(r.team_name)}.png" loading="lazy" alt="" style="width:16px;height:16px;object-fit:contain" onerror="this.style.visibility='hidden'"/>`
+    // thumb first; if it fails, the full-size logo once; if that fails too, hide (no retry loop)
+    + `<img src="${TDIR_THUMB}${sf(r.team_name)}.png" loading="lazy" alt="" style="width:16px;height:16px;object-fit:contain" `
+    + `onerror="if(this.dataset.full){this.onerror=null;this.style.visibility='hidden'}else{this.dataset.full='1';this.src=TDIR+'${sf(r.team_name)}.png'}"/>`
     + `<span class="pf-link" onclick="homeOpenTeam('${jsq(r.team_name)}')">${r.team_name}</span></div>`;
 }
 function homeRenderTeams(){
@@ -319,7 +322,7 @@ function homeSearchPick(name){
 }
 
 // ── wiring, render, routing ──────────────────────────────────────────────────
-function homeGA(name, params){ if (typeof gtag === 'function') gtag('event', name, params); }
+function homeGA(name, params){ gaEvent(name, params); }        // nav.js: skipped on local dev
 function homeWire(){
   if (HOME.wired) return;
   HOME.wired = true;

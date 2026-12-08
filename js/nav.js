@@ -104,9 +104,15 @@ function routeBatch(fn){
 // One GA page_view per real navigation (push + Back/Forward); none for in-place view-state updates.
 // The initial load's page_view is gtag('config') itself. Assumes GA's "page changes based on
 // browser history events" setting is OFF, so GA does not also count history changes on its own.
+// Local dev (python -m http.server etc.) never sends GA events: one guard for every event the
+// site sends itself (page views here, Home's custom events via gaEvent).
+const LOCAL_DEV_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+function isLocalDev(){ return LOCAL_DEV_HOSTS.includes(location.hostname); }
+function gaEvent(name, params){
+  if (typeof gtag === 'function' && !isLocalDev()) gtag('event', name, params);
+}
 function sendPageView(){
-  if (typeof gtag === 'function')
-    gtag('event', 'page_view', {page_location: location.href, page_title: document.title});
+  gaEvent('page_view', {page_location: location.href, page_title: document.title});
 }
 
 // ---- URL -> state ----
