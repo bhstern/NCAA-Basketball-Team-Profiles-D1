@@ -9,7 +9,7 @@
 // so a restore can never push. Scroll position and the explorer's "Show More" depth ride
 // in history.state (Back restores them; a shared link starts at the top).
 
-const ROUTE_TABS = ['profile','conference','explorer','historical','h2h','shotcharts','about','player'];
+const ROUTE_TABS = ['home','profile','conference','explorer','historical','h2h','shotcharts','about','player'];
 const TEAM_TABS = new Set(['profile','conference','historical']);
 const ROUTE = {restoring:false, token:0, batch:0, pending:null, timer:null, replaceURL:null, scrollY:0};
 const BANNER_TABS = new Set(['profile','conference','historical','h2h']);   // tabs that show the team banner
@@ -23,7 +23,9 @@ window.addEventListener('scroll', () => { ROUTE.scrollY = window.scrollY; }, {pa
 function routeParams(){
   const p = new URLSearchParams();
   const set = (k, v, def) => { if (v != null && v !== '' && v !== def) p.set(k, v); };
-  if (cTab !== 'profile') p.set('tab', cTab);
+  // Home is the bare URL. Profile omits tab only when it has a team (old ?team=X&year=Y links);
+  // with no team it needs ?tab=profile, since a bare URL is Home.
+  if (cTab !== 'home' && !(cTab === 'profile' && cTeam && cYear)) p.set('tab', cTab);
   if (BANNER_TABS.has(cTab) && cTeam && cYear) { p.set('team', cTeam); p.set('year', cYear); }
   if (TEAM_TABS.has(cTab)) {
     if (cTab === 'profile') {
@@ -41,6 +43,7 @@ function routeParams(){
   else if (cTab === 'shotcharts') scRouteParams(p);
   else if (cTab === 'about') set('sec', cAboutSection, 'creator');
   else if (cTab === 'player') playerRouteParams(p);
+  else if (cTab === 'home') homeRouteParams(p);
   return p;
 }
 function routeURL(){ const qs = routeParams().toString(); return location.pathname + (qs ? '?' + qs : ''); }
@@ -131,9 +134,10 @@ async function applyRoute(params, opts = {}){
 async function routeTo(params, token, opts){
   const stale = () => token !== ROUTE.token;
   let tab = params.get('tab');
-  if (!ROUTE_TABS.includes(tab)) tab = 'profile';
+  // no tab: a team link (?team=X&year=Y, the old Team Profile URLs) is Team Profile, else Home
+  if (!ROUTE_TABS.includes(tab)) tab = params.get('team') ? 'profile' : 'home';
   if (params.get('pid')) tab = 'player';               // ?pid=… alone is a player link
-  if (tab === 'player' && !params.get('pid')) tab = 'profile';
+  if (tab === 'player' && !params.get('pid')) tab = 'home';
 
   // each destination restores only its OWN view state; other tabs' state is left alone
   if (tab === 'profile' || (TEAM_TABS.has(tab) && params.has('view'))) {
@@ -216,6 +220,8 @@ async function routeTo(params, token, opts){
     await renderH2H();
   } else if (tab === 'shotcharts') {
     await scApplyRoute(params);
+  } else if (tab === 'home') {
+    await homeApplyRoute(params);
   } else if (tab === 'about') {
     const sec = ['creator','dictionary','sources'].includes(params.get('sec')) ? params.get('sec') : 'creator';
     setAboutSection(sec, document.querySelector(`#tab-about .view-btn[onclick*="'${sec}'"]`));
@@ -308,16 +314,17 @@ function switchTab(tab,btn){
   document.getElementById(`tab-${tab}`).classList.add('active');
   if(btn)btn.classList.add('active');
   syncURL('push');
-  // Hide banner and page desc on explorer and about tabs
-  const hideBanner = tab==='about' || tab==='explorer' || tab==='shotcharts';
+  // Hide banner and page desc on home, explorer, shot charts and about
+  const hideBanner = tab==='home' || tab==='about' || tab==='explorer' || tab==='shotcharts';
   const bannerEl = document.getElementById('banner');
   const descEl = document.getElementById('page-desc');
   if(bannerEl) bannerEl.style.display = hideBanner ? 'none' : '';
   if(descEl) descEl.style.display = hideBanner ? 'none' : '';
-  if(tab !== 'about' && tab !== 'explorer' && tab !== 'shotcharts') updatePageDesc();
+  if(!hideBanner) updatePageDesc();
   let ready=null;
   if(tab==='explorer') ready=initExplorer();
   if(tab==='shotcharts') ready=initShotCharts();
+  if(tab==='home') ready=initHome();
   if(tab==='h2h') syncH2HTeamA();
   if(cRow){
     if(tab==='profile')renderProfile();

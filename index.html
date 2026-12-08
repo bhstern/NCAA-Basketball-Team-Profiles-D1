@@ -32,9 +32,10 @@
 <body>
 
 <nav>
-  <div class="nav-brand">Benj Stern · CBB Team &amp; Player Profiles</div>
+  <div class="nav-brand" onclick="goHome()" style="cursor:pointer" title="Home">Benj Stern · CBB Team &amp; Player Profiles</div>
   <div class="nav-tabs">
-    <button class="nav-tab active" data-tab="profile" onclick="switchTab('profile',this)">Team Profile</button>
+    <button class="nav-tab active" data-tab="home" onclick="switchTab('home',this)">Home</button>
+    <button class="nav-tab" data-tab="profile" onclick="switchTab('profile',this)">Team Profile</button>
     <button class="nav-tab" data-tab="conference" onclick="switchTab('conference',this)">Conference Context</button>
     <button class="nav-tab" data-tab="explorer" onclick="switchTab('explorer',this)">Player Explorer</button>
     <button class="nav-tab" data-tab="historical" onclick="switchTab('historical',this)">Historical Trends</button>
@@ -44,7 +45,7 @@
   </div>
 </nav>
 
-<div id="banner">
+<div id="banner" style="display:none">
   <div class="banner-top">
     <div class="selector-group">
       <span class="selector-label">Team</span>
@@ -79,10 +80,46 @@
   </div>
 </div>
 
-<div class="page-desc" id="page-desc">Select a team and season to begin.</div>
+<div class="page-desc" id="page-desc" style="display:none">Select a team and season to begin.</div>
 
 <!-- PROFILE TAB -->
-<div id="tab-profile" class="tab-content active">
+<div id="tab-home" class="tab-content active">
+  <div class="home-strip">
+    <span id="home-intro" class="home-strip-text"></span>
+    <div class="mf-dropdown-wrap home-search">
+      <input type="text" id="home-search" class="mf-search-input" placeholder="Search teams..." autocomplete="off" aria-label="Search teams"/>
+      <div id="home-search-menu" class="mf-dropdown-menu" style="display:none"></div>
+    </div>
+  </div>
+  <div class="explorer-filters">
+    <div class="explorer-filter-group">
+      <span class="selector-label">Level</span>
+      <div id="home-scope" class="view-toggle" style="margin-bottom:0"></div>
+    </div>
+    <div class="explorer-filter-group">
+      <span class="selector-label">Conference</span>
+      <select id="home-conf" onchange="homeSetConf(this.value)"></select>
+    </div>
+  </div>
+  <div class="home-panels">
+    <section>
+      <div class="section-header">Teams</div>
+      <div class="explorer-filters">
+        <div class="explorer-filter-group">
+          <span class="selector-label">Stat Group</span>
+          <select id="home-team-group" onchange="homeSetGroup(this.value)"></select>
+        </div>
+      </div>
+      <div id="home-teams"></div>
+    </section>
+    <section>
+      <div class="section-header">Players</div>
+      <div id="home-players" class="empty-state">Players coming next</div>
+    </section>
+  </div>
+</div>
+
+<div id="tab-profile" class="tab-content">
 
   <!-- Profile sub-tab nav -->
   <div id="profile-subtab-nav" style="display:flex;gap:2px;padding:10px 28px 0;border-bottom:1px solid var(--border);background:var(--surface);">
@@ -739,6 +776,7 @@
 <script src="js/shotcourt.js"></script>
 <script src="js/shotcharts.js"></script>
 <script src="js/profile.js"></script>
+<script src="js/home.js"></script>
 <script src="js/nav.js"></script>
 
 </body>

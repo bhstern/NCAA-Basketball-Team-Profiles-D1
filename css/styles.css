@@ -976,3 +976,18 @@ select:focus{border-color:var(--accent);}
    Inline second line under the nav brand: in the layout flow, never over content. */
 #data-stamp{ display:block; margin-top:2px; font-family:var(--font-mono); font-size:10px; font-weight:400;
   letter-spacing:0.02em; text-transform:none; color:var(--text3); line-height:1.2; }
+
+/* ── HOME (js/home.js) — only what has no existing equivalent. Tables, cells, chips, selects,
+   search, menus, notes and buttons reuse the Explorer / Team Profile classes. ── */
+.home-strip{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px;}
+.home-strip-text{font-size:14px;color:var(--text3);}
+.home-search{margin-left:auto;}
+.home-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start;}
+.home-table-wrap{max-height:none;}          /* with .roster-table-wrap: Home grows with Show more */
+#tab-home .pct-avgpace{color:var(--text2);} /* mid style band: --text4 is unreadable on navy */
+@media(max-width:768px){
+  .home-panels{grid-template-columns:1fr;}
+  .home-search{margin-left:0;width:100%;}
+  .home-search .mf-search-input{width:100%;box-sizing:border-box;}
+}
+.roster-raw-white{color:var(--text);}

@@ -1,6 +1,6 @@
 const TDIR='logos/teams/', CDIR='logos/conferences/';
 let INDEX={}, YCACHE={}, cTeam=null, cYear=null, cYearData=null, cRow=null;
-let cView='d1', cHistCat='Overview', cHistComp='d1conf', cTopN=0, cCompTeams=[], cCustomMode=false, cTab='profile'; let cTrendWindow=1;
+let cView='d1', cHistCat='Overview', cHistComp='d1conf', cTopN=0, cCompTeams=[], cCustomMode=false, cTab='home'; let cTrendWindow=1;
 
 function isPower(row){return row&&row.power_mid==='Power';}
 function jsq(s){return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");}  // safe inside onclick="fn('...')" when value has apostrophes
@@ -81,7 +81,7 @@ const TIPS={
   ppp_residual_off:'How much this team scores above what their shot selection would predict — driven by shotmaking, ball security, free throw generation, offensive rebounding, transition, spacing, creation, and talent. Positive = outperforming what the shot profile predicts.',
   ppp_def_full:'Actual points allowed per possession — estimated independently (not from Torvik).',
   xPPP_def:'Expected PPP allowed on defense — opponent shot profile frequencies multiplied by league-average FG% by shot type and season.',
-  ppp_residual_def:'How much this team holds opponents below their expected efficiency — driven by contesting shots, forcing turnovers, defensive rebounding, limiting free throws, scheme, and athleticism. Higher = holding opponents further below their expected efficiency.',
+  ppp_residual_def:'Actual points allowed per possession minus expected (from the opponents\' shot profile). Lower is better: a negative value means holding opponents below their expected efficiency — driven by contesting shots, forcing turnovers, defensive rebounding, limiting free throws, scheme, and athleticism. Residual differential = residual off minus residual def.',
   // ── Offense ────────────────────────────────────────────────────────────────
   adj_oe:'Adjusted Offensive Efficiency — points scored per 100 possessions, adjusted for opponent defense.',
   efg_rate_off:'Effective Field Goal % on offense — accounts for 3-pointers being worth more than 2s.',
