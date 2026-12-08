@@ -69,6 +69,15 @@ HOME_PLAYER_STATS = {          # stat -> decimals of the raw value
     "stlpg": 1, "blkpg": 1, "stl_pct": 1, "blk_pct": 1, "stocks_per_40": 1,
 }
 HOME_PLAYER_NO_PCT = {"three_att_pg", "two_att_pg", "ft_att_pg"}   # no percentile column exists
+# Makes per game, read straight from the explorer file (never attempts x FG%), appended AFTER
+# every other column so readers of the older column list are unaffected. No percentile.
+# made column -> its attempts column (row_invariants: made <= attempts + 0.05).
+HOME_PLAYER_MADE = {"three_made_pg": "three_att_pg", "two_made_pg": "two_att_pg", "ft_made_pg": "ft_att_pg"}
+HOME_MADE_DECIMALS = 1
+# Home shows these as "made/attempted" strings that must equal the Explorer's (fmtMAE: JS
+# toFixed(1) of the stored value). toFixed rounds the exact binary value half UP; Python's
+# round() rounds exact ties (x.25, x.75) to even, so these six use home_round_half_up instead.
+HOME_PLAYER_HALF_UP = set(HOME_PLAYER_MADE) | set(HOME_PLAYER_MADE.values())
 HOME_TIER1 = "Tier 1"
 HOME_TIER2 = "Tier 2"
 
@@ -79,6 +88,7 @@ def home_player_columns():
         cols.append(stat)
         if stat not in HOME_PLAYER_NO_PCT:
             cols.append(f"{stat}_pct")
+    cols.extend(HOME_PLAYER_MADE)
     return cols
 
 
@@ -89,6 +99,7 @@ def home_player_spec():
         spec.append((stat, stat, dec))
         if stat not in HOME_PLAYER_NO_PCT:
             spec.append((f"{stat}_pct", f"{stat}_pct", HOME_PCT_DECIMALS))
+    spec.extend((c, c, HOME_MADE_DECIMALS) for c in HOME_PLAYER_MADE)
     return spec
 
 
@@ -100,12 +111,21 @@ def _home_round(v, dec):
     return round(float(v), dec)
 
 
+def home_round_half_up(v, dec):
+    """Round like JS Number.prototype.toFixed(dec) for v >= 0: half up on the exact binary value."""
+    from decimal import Decimal, ROUND_HALF_UP
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    return float(Decimal(float(v)).quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP))
+
+
 def build_home_players(records):
     """records: explorer rows (dicts with at least the source columns) ->
     (t1 payload, t2 payload), both columnar, source order kept; no-tier rows dropped."""
     spec = home_player_spec()
     cols = [c for c, *_ in spec]
-    row = lambda r: [_home_round(r[src], dec) for _, src, dec in spec]
+    rnd = lambda col, v, dec: home_round_half_up(v, dec) if col in HOME_PLAYER_HALF_UP else _home_round(v, dec)
+    row = lambda r: [rnd(col, r[src], dec) for col, src, dec in spec]
     t1 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER1]
     t2 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER2]
     return {"columns": cols, "rows": t1}, {"columns": list(cols), "rows": t2}

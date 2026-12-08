@@ -243,6 +243,7 @@ def check_home_players(t1, t2, source_compact):
     leaked = set(k1 + k2) & {key(r["player_id"], r["team"]) for r in no_tier}
     if leaked:
         _home_fail(f"no-tier rows found in the home player files: {sorted(leaked)[:5]}")
+    _check_home_made(t1, t2, src_t1, src_t2)
     print(f"  home players: {len(src_t1):,} Tier 1 + {len(src_t2):,} Tier 2; "
           f"{len(no_tier):,} no-tier rows excluded")
     # no player_id in both files. The ONE exception (approved at Gate 1): an id the source flags
@@ -256,6 +257,34 @@ def check_home_players(t1, t2, source_compact):
         print(f"  NOTE: {pid} is in both home player files — source player_id_collision "
               f"(two teams this season), allowed")
     return len(t1["rows"]), len(t2["rows"]), len(no_tier), sorted(shared)
+
+
+def _check_home_made(t1, t2, src_t1, src_t2):
+    """Makes per game (p107.HOME_PLAYER_MADE): present in both files; finite and >= 0 or null;
+    made <= attempts + 0.05; made not null when attempts > 0; and the six made / attempts cells
+    equal the Explorer's display rounding (home_round_half_up) exactly, so Home's "M/A" strings
+    are the Explorer's."""
+    from pipeline.player import p107_convert_player_json as p107
+    for name, f, srows in (("home_players_t1", t1, src_t1), ("home_players_t2", t2, src_t2)):
+        cols = f["columns"]
+        missing = [c for c in p107.HOME_PLAYER_MADE if c not in cols]
+        if missing:
+            _home_fail(f"{name} lacks made columns {missing}")
+        for i, (row, s) in enumerate(zip(f["rows"], srows)):
+            label = f"{name} row {i} ({s.get('name')}, {s.get('team')})"
+            for made, att in p107.HOME_PLAYER_MADE.items():
+                m, a = row[cols.index(made)], row[cols.index(att)]
+                if m is not None:
+                    if isinstance(m, bool) or not isinstance(m, (int, float)) or m != m or m in (float("inf"), float("-inf")) or m < 0:
+                        _home_fail(f"{label} {made}: {m!r} is not a finite number >= 0")
+                    if a is not None and m > a + 0.05 + 1e-9:
+                        _home_fail(f"{label} {made} {m!r} > {att} {a!r} + 0.05")
+                elif a is not None and a > 0:
+                    _home_fail(f"{label} {made} is null but {att} is {a!r}")
+            for c in p107.HOME_PLAYER_HALF_UP:
+                v, want = row[cols.index(c)], p107.home_round_half_up(s.get(c), p107.HOME_MADE_DECIMALS)
+                if v != want:
+                    _home_fail(f"{label} {c}: {v!r} != Explorer display rounding of {s.get(c)!r} ({want!r})")
 
 
 def check_home_dir(year, home_dir, cbb_path, explorer_path):

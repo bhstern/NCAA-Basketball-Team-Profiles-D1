@@ -175,7 +175,99 @@ def test_player_spot_check(cur, name, team):
     assert row["three_fg_pct"] == (None if src["three_fg_pct"] is None else round(src["three_fg_pct"], 3))
     assert row["three_fg_pct_pct"] == (None if src["three_fg_pct_pct"] is None
                                        else round(src["three_fg_pct_pct"], 3))
-    assert row["three_att_pg"] == round(src["three_att_pg"], 1)
+    assert row["three_att_pg"] == p107.home_round_half_up(src["three_att_pg"], 1)
+    for made in p107.HOME_PLAYER_MADE:                 # stored makes, never attempts x FG%
+        assert row[made] == p107.home_round_half_up(src[made], 1)
+
+
+# ── makes per game (three_made_pg / two_made_pg / ft_made_pg) ──────────────────────
+
+def test_made_columns_last_and_without_percentiles(cur):
+    cols = cur["t1"]["columns"]
+    assert cols[-3:] == list(p107.HOME_PLAYER_MADE) == ["three_made_pg", "two_made_pg", "ft_made_pg"]
+    for made in p107.HOME_PLAYER_MADE:
+        assert f"{made}_pct" not in cols
+    # appended: every older column keeps its position
+    assert cols[:-3] == [c for c in p107.home_player_columns() if c not in p107.HOME_PLAYER_MADE]
+
+
+def test_half_up_rounding_matches_js_tofixed():
+    # JS: (0.25).toFixed(1)="0.3", (2.25).toFixed(1)="2.3", (1.15).toFixed(1)="1.1" (1.1499...), (2.75)->"2.8"
+    assert [p107.home_round_half_up(v, 1) for v in (0.25, 2.25, 1.15, 2.75, 3.2222, 0.0)] == \
+        [0.3, 2.3, 1.1, 2.8, 3.2, 0.0]
+    assert p107.home_round_half_up(None, 1) is None
+
+
+def _set(payload, col, i, value):
+    payload["rows"][i][_col(payload, col)] = value
+
+
+def _row_with(payload, pred):
+    return next(i for i, r in enumerate(payload["rows"]) if pred(dict(zip(payload["columns"], r))))
+
+
+def test_checks_catch_makes_above_attempts(cur):
+    t1 = copy.deepcopy(cur["t1"])
+    i = _row_with(t1, lambda r: r["three_att_pg"] and r["three_att_pg"] > 1)
+    _set(t1, "three_made_pg", i, t1["rows"][i][_col(t1, "three_att_pg")] + 0.2)
+    with pytest.raises(HomeFileError, match="three_made_pg"):
+        row_invariants.check_home_players(t1, cur["t2"], cur["explorer"])
+
+
+def test_checks_catch_null_makes_with_attempts(cur):
+    t1 = copy.deepcopy(cur["t1"])
+    i = _row_with(t1, lambda r: r["ft_att_pg"] and r["ft_att_pg"] > 0)
+    _set(t1, "ft_made_pg", i, None)
+    with pytest.raises(HomeFileError, match="ft_made_pg"):
+        row_invariants.check_home_players(t1, cur["t2"], cur["explorer"])
+
+
+def test_checks_catch_negative_makes(cur):
+    t2 = copy.deepcopy(cur["t2"])
+    _set(t2, "two_made_pg", 0, -0.1)
+    with pytest.raises(HomeFileError, match="two_made_pg"):
+        row_invariants.check_home_players(cur["t1"], t2, cur["explorer"])
+
+
+def test_checks_catch_a_missing_made_column(cur):
+    t1, t2 = copy.deepcopy(cur["t1"]), copy.deepcopy(cur["t2"])
+    for f in (t1, t2):
+        k = _col(f, "ft_made_pg")
+        f["columns"].pop(k)
+        for r in f["rows"]:
+            r.pop(k)
+    with pytest.raises(HomeFileError):
+        row_invariants.check_home_players(t1, t2, cur["explorer"])
+
+
+def test_checks_catch_python_tie_rounding(cur):
+    # an exact tie (e.g. 1.25) rounded half-to-even (1.2) is within 1-decimal tolerance but is not
+    # what the Explorer shows (1.3): the display-rounding check refuses it
+    ex = cur["explorer"]
+    for tier, kind in (("Tier 1", "t1"), ("Tier 2", "t2")):       # the first tier that has a tie
+        srcs = [dict(zip(ex["columns"], r)) for r in ex["rows"] if r[_col(ex, "percentile_tier")] == tier]
+        hit = next(((i, c) for i, s in enumerate(srcs) for c in sorted(p107.HOME_PLAYER_HALF_UP)
+                    if s[c] is not None and round(s[c], 1) != p107.home_round_half_up(s[c], 1)), None)
+        if hit:
+            break
+    assert hit, "no exact-tie value in either tier (2027 has hundreds today)"
+    i, col = hit
+    files = {"t1": copy.deepcopy(cur["t1"]), "t2": copy.deepcopy(cur["t2"])}
+    _set(files[kind], col, i, round(srcs[i][col], 1))
+    with pytest.raises(HomeFileError, match="Explorer display rounding"):
+        row_invariants.check_home_players(files["t1"], files["t2"], cur["explorer"])
+
+
+def test_makes_equal_the_explorer_source(cur):
+    ex = cur["explorer"]
+    src = {(r[_col(ex, "player_id")], r[_col(ex, "team")]): dict(zip(ex["columns"], r)) for r in ex["rows"]}
+    for f in (cur["t1"], cur["t2"]):
+        for r in f["rows"]:
+            row = dict(zip(f["columns"], r))
+            s = src[(row["player_id"], row["team"])]
+            for made, att in p107.HOME_PLAYER_MADE.items():
+                assert row[made] == p107.home_round_half_up(s[made], 1)
+                assert row[att] == p107.home_round_half_up(s[att], 1)
 
 
 # ── 2025-26 test files (git-ignored; only if made locally) ─────────────────────────
