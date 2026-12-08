@@ -25,8 +25,73 @@ from pipeline.player.json_common import scrub_nan_text
 
 import pandas as pd
 
-from pipeline import guard
+from pipeline import config, guard
 from pipeline.stage import stage_main
+
+
+# ── HOME PAGE FILE: home_teams_{Y}.json (current season only) ───────────────────
+# The ONE definition of its columns: pipeline.dev.make_home_test_files and
+# pipeline.row_invariants.check_home_teams import these, so the schema cannot drift.
+# Columnar {"columns": [...], "rows": [[...], ...]}, one row per team, cbb_{Y}.json order.
+# Each stat is stored as its raw value (rounded to the site's display precision, from
+# js/core.js STAT_CATS / SHOT_CATS formats) + its national percentile `<stat>_pct`
+# (0-1, HOME_PCT_DECIMALS). No _conf_pct / _sub_pct / _rank / _z.
+HOME_TEAM_ID_COLS = ["team_name", "conference", "power_mid", "full_season_record"]
+HOME_PCT_DECIMALS = 3
+HOME_TEAM_STATS = {            # stored stat -> decimals of the raw value
+    "adj_em": 1, "adj_oe": 1, "adj_de": 1,
+    "ppp_diff": 3, "ppp_off_full": 3, "ppp_def_full": 3,
+    "residual_diff": 3, "ppp_residual_off": 3, "ppp_residual_def": 3,
+    "xPPP_diff": 3, "xPPP_off": 3, "xPPP_def": 3,
+    "elite_sos_rate": 3,
+    "efg_rate_off": 3, "tov_rate_off": 3, "orb_rate_off": 3, "ft_rate_off": 3, "ft_pct_off": 3,
+    "efg_rate_def": 3, "tov_rate_def": 3, "drb_rate_def": 3, "ft_rate_def": 3,
+    "ast_pct_off": 3, "ast_pct_def": 3, "blk_pct_def": 3,
+    "off_rim_fg": 3, "off_long_twos_fg": 3, "off_threes_fg": 3,
+    "def_rim_fg": 3, "def_long_twos_fg": 3, "def_threes_fg": 3,
+    "off_rim_rate_total": 3, "off_long_twos_rate_total": 3, "off_threes_rate_total": 3,
+    "def_rim_rate_total": 3, "def_long_twos_rate_total": 3, "def_threes_rate_total": 3,
+    "adj._t": 1, "talent": 1, "exp.": 2, "avg_hgt.": 1, "eff._hgt.": 1,
+}
+# DRB% is stored as the value the site DISPLAYS: core.js STAT_CATS shows orb_rate_def as
+# (1 - v). Its percentile is orb_rate_def_pct unchanged: t06 ranks orb_rate_def
+# lower-is-better, so a high pct already means a high DRB%.
+HOME_TEAM_DERIVED = {"drb_rate_def": "orb_rate_def"}   # stored stat -> source column (1 - v)
+
+
+def home_team_columns():
+    cols = list(HOME_TEAM_ID_COLS)
+    for stat in HOME_TEAM_STATS:
+        cols += [stat, f"{stat}_pct"]
+    return cols
+
+
+def home_team_spec():
+    """[(column, source column, decimals or None for identity, transform)] in column order.
+    transform: "same" or "one_minus" (raw only; a percentile is always copied)."""
+    spec = [(c, c, None, "same") for c in HOME_TEAM_ID_COLS]
+    for stat, dec in HOME_TEAM_STATS.items():
+        src = HOME_TEAM_DERIVED.get(stat, stat)
+        spec.append((stat, src, dec, "one_minus" if stat in HOME_TEAM_DERIVED else "same"))
+        spec.append((f"{stat}_pct", f"{src}_pct", HOME_PCT_DECIMALS, "same"))
+    return spec
+
+
+def home_round(v, dec, transform="same"):
+    """Round one cell for a Home file; None/NaN -> None, identity (dec None) unchanged."""
+    if dec is None:
+        return v
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    v = float(v)
+    return round(1 - v if transform == "one_minus" else v, dec)
+
+
+def build_home_teams(records):
+    """records: cbb_{Y}.json rows (list of dicts) -> the columnar home_teams payload."""
+    spec = home_team_spec()
+    return {"columns": [c for c, *_ in spec],
+            "rows": [[home_round(r[src], dec, tr) for _, src, dec, tr in spec] for r in records]}
 
 
 def run(year, paths):
@@ -81,6 +146,18 @@ def run(year, paths):
 
     guard.write_text(paths.json_fragment(season, "team_index.json"),
                      json.dumps(index, separators=(',', ':')), season=season)
+
+    # ── Home page file (current season only; frozen rebuilds are unchanged) ──────
+    if season == config.CURRENT_SEASON:
+        from pipeline import row_invariants
+        src_path = paths.json_file("data", f"cbb_{season}.json")
+        home_path = paths.json_file("data", f"home_teams_{season}.json")
+        source = json.loads(src_path.read_text())          # exactly what the site reads
+        payload = build_home_teams(source)
+        guard.write_text(home_path, json.dumps(payload, separators=(',', ':'), allow_nan=False),
+                         season=season)
+        row_invariants.check_home_teams(json.loads(home_path.read_text()), source)   # BLOCKING
+        print(f'  home_teams_{season}.json — {len(payload["rows"])} teams, invariants PASS')
     return written
 
 

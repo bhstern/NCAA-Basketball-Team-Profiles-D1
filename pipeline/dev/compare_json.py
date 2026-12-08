@@ -38,6 +38,15 @@ MULTI = {
     "players_index.json": ("player_data", "players_index.json"),
 }
 PROFILES = ("player_data", "layer2_profiles")
+# Current-season-only files (Home page). They exist for config.CURRENT_SEASON alone, so they
+# are kept out of PER_YEAR (which loops the frozen seasons). Reported for information:
+# the current season is rebuilt every refresh, so a difference here is expected between
+# refreshes and does not change the frozen-season result.
+CURRENT_ONLY = {
+    "home_teams_{Y}.json": ("data", "home_teams_{Y}.json"),
+    "home_players_t1_{Y}.json": ("data", "home_players_t1_{Y}.json"),
+    "home_players_t2_{Y}.json": ("data", "home_players_t2_{Y}.json"),
+}
 
 
 def _same_leaf(a, b):
@@ -125,6 +134,12 @@ def main():
         c = compare_file(rebuilt.joinpath(*parts), repo.joinpath(*parts))
         ok &= c == 0
         print(f"  {label:<36}{c:>8}")
+
+    y = config.CURRENT_SEASON
+    print(f"\n  current-season files ({y}; informational, not part of the result)")
+    for label, parts in CURRENT_ONLY.items():
+        rel = Path(*[p.replace("{Y}", str(y)) for p in parts])
+        print(f"  {label.replace('{Y}', str(y)):<36}{compare_file(rebuilt / rel, repo / rel):>8}")
 
     got_dir, want_dir = rebuilt.joinpath(*PROFILES), repo.joinpath(*PROFILES)
     got = {p.name for p in got_dir.glob("*.json")} if got_dir.exists() else set()

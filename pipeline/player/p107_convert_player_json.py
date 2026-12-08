@@ -33,7 +33,103 @@ from pipeline.player.json_common import (
     clean_for_json, get_compact_explorer_cols, get_explorer_cols, get_roster_cols,
     POSITIONAL_STATS, write_columnar, write_fragment, write_json,
 )
+from pipeline import config
 from pipeline.stage import stage_main
+
+
+# ── HOME PAGE FILES: home_players_t1_{Y}.json / home_players_t2_{Y}.json ───────
+# (current season only). The ONE definition of their columns: pipeline.dev.
+# make_home_test_files and pipeline.row_invariants.check_home_players import these.
+# Columnar {"columns": [...], "rows": [[...], ...]}, explorer-file row order.
+#   t1   = percentile_tier == "Tier 1"
+#   t2   = percentile_tier == "Tier 2"
+#   Players with no tier are in NEITHER file (Home shows Tier 1 and Tier 2 only).
+# Each stat: raw value at display precision (js/explorer.js formats) + national
+# percentile `<stat>_pct` (0-1, HOME_PCT_DECIMALS) where one exists. NB the 0-1
+# shooting splits are raw stats whose names end in _pct: three_fg_pct -> three_fg_pct_pct.
+HOME_PLAYER_ID_COLS = ["player_id", "name", "team", "conference", "power_mid", "class",
+                       "position", "percentile_tier", "games", "minutes_per_game"]
+HOME_PLAYER_ID_DECIMALS = {"minutes_per_game": 1}     # other identity columns copied as-is
+HOME_PCT_DECIMALS = 3
+HOME_PLAYER_STATS = {          # stat -> decimals of the raw value
+    # Impact
+    "bpm": 1, "obpm": 1, "dbpm": 1, "ortg": 1, "drtg": 1, "usage_pct": 1,
+    # Scoring
+    "ppg": 1, "ppp_used": 3, "ts": 1, "pts_per_40": 1,
+    # Shooting (attempts per game: raw only, the floors use them)
+    "efg": 1, "three_att_pg": 1, "three_fg_pct": 3, "two_att_pg": 1, "two_fg_pct": 3,
+    "ft_att_pg": 1, "ft_pct": 3,
+    # Shot profile
+    "three_rate": 3, "rim_rate": 3, "midrange_rate": 3, "three_p_per_100": 1, "ft_rate": 3,
+    # Playmaking
+    "astpg": 1, "ast_tov_ratio": 2, "ast_pct": 1, "tov_pct": 1,
+    # Rebounding
+    "rebpg": 1, "or_pct": 1, "dr_pct": 1, "reb_per_40": 1,
+    # Defense
+    "stlpg": 1, "blkpg": 1, "stl_pct": 1, "blk_pct": 1, "stocks_per_40": 1,
+}
+HOME_PLAYER_NO_PCT = {"three_att_pg", "two_att_pg", "ft_att_pg"}   # no percentile column exists
+HOME_TIER1 = "Tier 1"
+HOME_TIER2 = "Tier 2"
+
+
+def home_player_columns():
+    cols = list(HOME_PLAYER_ID_COLS)
+    for stat in HOME_PLAYER_STATS:
+        cols.append(stat)
+        if stat not in HOME_PLAYER_NO_PCT:
+            cols.append(f"{stat}_pct")
+    return cols
+
+
+def home_player_spec():
+    """[(column, source column, decimals or None for copied-as-is)] in column order."""
+    spec = [(c, c, HOME_PLAYER_ID_DECIMALS.get(c)) for c in HOME_PLAYER_ID_COLS]
+    for stat, dec in HOME_PLAYER_STATS.items():
+        spec.append((stat, stat, dec))
+        if stat not in HOME_PLAYER_NO_PCT:
+            spec.append((f"{stat}_pct", f"{stat}_pct", HOME_PCT_DECIMALS))
+    return spec
+
+
+def _home_round(v, dec):
+    if dec is None:
+        return v
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    return round(float(v), dec)
+
+
+def build_home_players(records):
+    """records: explorer rows (dicts with at least the source columns) ->
+    (t1 payload, t2 payload), both columnar, source order kept; no-tier rows dropped."""
+    spec = home_player_spec()
+    cols = [c for c, *_ in spec]
+    row = lambda r: [_home_round(r[src], dec) for _, src, dec in spec]
+    t1 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER1]
+    t2 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER2]
+    return {"columns": cols, "rows": t1}, {"columns": list(cols), "rows": t2}
+
+
+def explorer_records(compact):
+    """A compact explorer file's {"columns", "rows"} -> list of row dicts."""
+    cols = compact["columns"]
+    return [dict(zip(cols, r)) for r in compact["rows"]]
+
+
+def write_home_players(season, paths, explorer_path):
+    import json
+    from pipeline import guard, row_invariants
+    source = json.loads(explorer_path.read_text())
+    t1, t2 = build_home_players(explorer_records(source))
+    out = {}
+    for kind, payload in (("t1", t1), ("t2", t2)):
+        p = paths.json_file("data", f"home_players_{kind}_{season}.json")
+        guard.write_text(p, json.dumps(payload, separators=(',', ':'), allow_nan=False), season=season)
+        out[kind] = json.loads(p.read_text())
+    row_invariants.check_home_players(out["t1"], out["t2"], source)   # BLOCKING
+    print(f"  home_players_t1_{season}.json — {len(t1['rows']):,} players; "
+          f"home_players_t2_{season}.json — {len(t2['rows']):,}; invariants PASS")
 
 
 def run(year, paths, legacy_explorer=False):
@@ -103,6 +199,11 @@ def run(year, paths, legacy_explorer=False):
         size_kb = os.path.getsize(filepath) / 1024
         print(f"  players_{year}.json — {len(records):,} players, {size_kb:.0f} KB"
               f"{' (legacy full format)' if legacy_explorer else ' (compact)'}")
+
+        # Home page files (current season only; frozen rebuilds are unchanged). Built from
+        # the explorer file just written — exactly what the site reads — then checked.
+        if season == config.CURRENT_SEASON and not legacy_explorer:
+            write_home_players(season, paths, explorer_path)
 
     # ============================================================
     # PART 4 — LAYER 3: POSITIONAL AVERAGES (this season's slice)

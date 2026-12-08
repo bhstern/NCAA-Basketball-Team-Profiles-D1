@@ -153,3 +153,124 @@ def load_previous(paths, year):
 def record_success(paths, year, counts, finished):
     payload = {"year": year, "finished": finished, "counts": counts}
     return guard.write_text(history_file(paths, year), json.dumps(payload, indent=2), season=None)
+
+
+# ---------------------------------------------------------------------------
+# Home page files (current season): home_teams_{Y}, home_players_t1_{Y}, home_players_t2_{Y}
+# BLOCKING: t07 / p107 call these right after writing the files; pipeline.dev.
+# make_home_test_files and pipeline/tests/test_home_files.py call them too.
+# Column lists come from t07 / p107 (imported lazily: those stages import this module).
+# ---------------------------------------------------------------------------
+
+class HomeFileError(RowCountError):
+    pass
+
+
+def _home_fail(msg):
+    raise HomeFileError(msg)
+
+
+def _check_cells(label, row, src, spec, pct_cols):
+    """Every cell equals its source cell within the rounding used; pct in [0,1]; finite."""
+    for j, (col, src_col, dec, *tr) in enumerate(spec):
+        v, s = row[j], src.get(src_col)
+        if dec is None:
+            if v != s:
+                _home_fail(f"{label} {col}: {v!r} != source {src_col} {s!r}")
+            continue
+        if s is None or (isinstance(s, float) and s != s):
+            if v is not None:
+                _home_fail(f"{label} {col}: {v!r} but source {src_col} is null")
+            continue
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v != v or v in (float("inf"), float("-inf")):
+            _home_fail(f"{label} {col}: {v!r} is not a finite number (source {s!r})")
+        want = 1 - float(s) if (tr and tr[0] == "one_minus") else float(s)
+        if abs(v - want) > 0.5 * 10 ** -dec + 1e-9:
+            _home_fail(f"{label} {col}: {v!r} vs source {src_col} {s!r} (beyond {dec}-decimal rounding)")
+        if col in pct_cols and not 0 <= v <= 1:
+            _home_fail(f"{label} {col}: percentile {v!r} outside [0, 1]")
+
+
+def check_home_teams(home, source_records):
+    """home: parsed home_teams payload; source_records: parsed cbb_{Y}.json (list of dicts)."""
+    from pipeline.team import t07_convert_team_json as t07
+    if home.get("columns") != t07.home_team_columns():
+        _home_fail(f"home_teams columns != t07.home_team_columns(): {home.get('columns')[:6]}...")
+    rows = home["rows"]
+    if not rows or len(rows) != len(source_records):
+        _home_fail(f"home_teams has {len(rows)} rows, source cbb file has {len(source_records)}")
+    spec = t07.home_team_spec()
+    pct_cols = {f"{s}_pct" for s in t07.HOME_TEAM_STATS}
+    for i, (row, src) in enumerate(zip(rows, source_records)):
+        if len(row) != len(spec):
+            _home_fail(f"home_teams row {i} has {len(row)} cells, expected {len(spec)}")
+        _check_cells(f"home_teams row {i} ({src.get('team_name')})", row, src, spec, pct_cols)
+    return len(rows)
+
+
+def check_home_players(t1, t2, source_compact):
+    """t1 / t2: parsed home player payloads; source_compact: parsed explorer players_{Y}.json.
+    Tier 1 rows -> t1, Tier 2 rows -> t2 (same order as the source), no-tier rows -> neither."""
+    from pipeline.player import p107_convert_player_json as p107
+    want_cols = p107.home_player_columns()
+    for name, f in (("home_players_t1", t1), ("home_players_t2", t2)):
+        if f.get("columns") != want_cols:
+            _home_fail(f"{name} columns != p107.home_player_columns()")
+    src = [dict(zip(source_compact["columns"], r)) for r in source_compact["rows"]]
+    src_t1 = [r for r in src if r["percentile_tier"] == p107.HOME_TIER1]
+    src_t2 = [r for r in src if r["percentile_tier"] == p107.HOME_TIER2]
+    no_tier = [r for r in src if r["percentile_tier"] not in (p107.HOME_TIER1, p107.HOME_TIER2)]
+    if len(t1["rows"]) != len(src_t1):
+        _home_fail(f"home_players_t1 has {len(t1['rows'])} rows, source Tier 1 count is {len(src_t1)}")
+    if len(t2["rows"]) != len(src_t2):
+        _home_fail(f"home_players_t2 has {len(t2['rows'])} rows, source Tier 2 count is {len(src_t2)}")
+    if not t1["rows"] and not t2["rows"]:
+        _home_fail("home player files are both empty")
+    spec = p107.home_player_spec()
+    pct_cols = {f"{s}_pct" for s in p107.HOME_PLAYER_STATS if s not in p107.HOME_PLAYER_NO_PCT}
+    for name, f, srows in (("home_players_t1", t1, src_t1), ("home_players_t2", t2, src_t2)):
+        for i, (row, s) in enumerate(zip(f["rows"], srows)):   # same rows, same order as the source
+            if len(row) != len(spec):
+                _home_fail(f"{name} row {i} has {len(row)} cells, expected {len(spec)}")
+            _check_cells(f"{name} row {i} ({s.get('name')}, {s.get('team')})", row, s, spec, pct_cols)
+    # partition: every tiered source row (player_id, team) in exactly one file; no-tier rows in neither
+    key = lambda pid, team: (pid, team)
+    k1 = [key(r[0], r[2]) for r in t1["rows"]]
+    k2 = [key(r[0], r[2]) for r in t2["rows"]]
+    tiered = sorted(key(r["player_id"], r["team"]) for r in src_t1 + src_t2)
+    if sorted(k1 + k2) != tiered:
+        _home_fail("home player files are not exactly the source's tiered rows, each once")
+    leaked = set(k1 + k2) & {key(r["player_id"], r["team"]) for r in no_tier}
+    if leaked:
+        _home_fail(f"no-tier rows found in the home player files: {sorted(leaked)[:5]}")
+    print(f"  home players: {len(src_t1):,} Tier 1 + {len(src_t2):,} Tier 2; "
+          f"{len(no_tier):,} no-tier rows excluded")
+    # no player_id in both files. The ONE exception (approved at Gate 1): an id the source flags
+    # player_id_collision (same id, two teams in one season — a real player-season pair the
+    # site links to one career). Each such id is printed; anything else fails.
+    shared = {r[0] for r in t1["rows"]} & {r[0] for r in t2["rows"]}
+    collision = {r["player_id"] for r in src if r.get("player_id_collision") is True}
+    if shared - collision:
+        _home_fail(f"player_id in both home player files: {sorted(shared - collision)[:5]}")
+    for pid in sorted(shared):
+        print(f"  NOTE: {pid} is in both home player files — source player_id_collision "
+              f"(two teams this season), allowed")
+    return len(t1["rows"]), len(t2["rows"]), len(no_tier), sorted(shared)
+
+
+def check_home_dir(year, home_dir, cbb_path, explorer_path):
+    """File-level check of the three Home files in home_dir against their source files.
+    Also refuses NaN / Infinity literals in the JSON text."""
+    import json as _json
+
+    def load(p):
+        def bad(tok):
+            _home_fail(f"{p}: non-JSON literal {tok}")
+        return _json.loads(Path(p).read_text(), parse_constant=bad)
+
+    home_dir = Path(home_dir)
+    teams = check_home_teams(load(home_dir / f"home_teams_{year}.json"), load(cbb_path))
+    n1, n2, nn, shared = check_home_players(load(home_dir / f"home_players_t1_{year}.json"),
+                                            load(home_dir / f"home_players_t2_{year}.json"),
+                                        load(explorer_path))
+    return {"teams": teams, "t1": n1, "t2": n2, "no_tier_excluded": nn, "shared_collision_ids": shared}
