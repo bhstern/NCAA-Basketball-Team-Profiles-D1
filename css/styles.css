@@ -991,3 +991,63 @@ select:focus{border-color:var(--accent);}
   .home-search .mf-search-input{width:100%;box-sizing:border-box;}
 }
 .roster-raw-white{color:var(--text);}
+
+/* ── HOME player panel (Spec 3B) — new elements only; the panel reuses the team panel's classes ── */
+.home-floor-cap{font-family:var(--font-body);font-size:9px;font-weight:500;letter-spacing:0;text-transform:none;color:var(--text3);margin-top:2px;}
+.home-view-toggle{display:none;}            /* Teams | Players switch: below 768px only */
+#home-players .explorer-filters{flex-wrap:wrap;}   /* group / position / tier wrap on narrow screens */
+@media(max-width:768px){
+  .home-view-toggle{display:flex;}
+  .home-panel-off{display:none;}
+  .home-panels{grid-template-columns:minmax(0,1fr);}   /* one column that the tables scroll inside, not wider than the screen */
+}
+
+/* ── HOME layout v2 (Spec D) — header, compact tables, percentile under each value, key, fade ── */
+#tab-home .home-strip{align-items:flex-start;}
+.home-intro{flex:1 1 520px;min-width:0;}
+.home-headline{font-family:var(--font-display);font-size:28px;font-weight:800;letter-spacing:0.04em;text-transform:uppercase;color:var(--text);line-height:1.05;margin-bottom:6px;}
+.home-sub-intro{font-size:14px;color:var(--text3);line-height:1.45;max-width:900px;}
+.home-live{font-size:13px;color:var(--text2);line-height:1.45;margin-top:6px;}
+/* compact cells: tighter padding, no stat min-width, headers may wrap */
+#tab-home .roster-table thead th{padding:7px 6px;white-space:normal;line-height:1.2;font-size:10px;letter-spacing:0.06em;}
+#tab-home .roster-stat-td{padding:6px 5px;min-width:0;}
+#tab-home .roster-frozen-td{padding:6px 8px;}
+#tab-home .explorer-rank-th,#tab-home .explorer-rank-cell{min-width:26px;padding-left:4px;padding-right:4px;}
+#tab-home .roster-pct-cell{gap:1px;}
+#tab-home .roster-pct-num{min-width:0;text-align:center;}
+/* name cell: link on top, small muted line beneath (record / team · pos) */
+.home-id{display:flex;flex-direction:column;min-width:0;line-height:1.25;}
+.home-id>.pf-link{overflow:hidden;text-overflow:ellipsis;}
+.home-sub{font-size:11px;font-weight:400;color:var(--text3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.home-sub-link{cursor:pointer;}
+.home-sub-link:hover{color:var(--accent);text-decoration:underline;}
+/* key at the right of each panel's header row */
+#tab-home .section-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.home-key{margin-left:auto;display:flex;flex-wrap:wrap;gap:14px;font-family:var(--font-body);font-size:11px;font-weight:500;letter-spacing:0;text-transform:none;color:var(--text2);}
+.home-key-item{display:inline-flex;align-items:center;gap:3px;}
+.home-key-sw{display:inline-block;width:10px;height:10px;border-radius:2px;}
+.home-key-sw:last-of-type{margin-right:3px;}
+.home-key-style{background:var(--accent);}
+/* right-edge fade while columns remain to the right */
+.home-fade{position:relative;}
+.home-fade::after{content:'';position:absolute;top:1px;right:1px;bottom:1px;width:44px;z-index:3;pointer-events:none;border-radius:0 6px 6px 0;
+  background:linear-gradient(to right,rgba(21,31,46,0),var(--surface) 80%);opacity:0;transition:opacity 0.15s;}
+.home-fade.home-fade-on::after{opacity:1;}
+/* Show more / Show all: centered, full-contrast buttons */
+#tab-home .home-more-bar{display:flex;justify-content:center;gap:10px;position:static;padding:12px 8px;}
+#tab-home .home-more-btn{border:1px solid var(--border2);background:var(--surface2);color:var(--text);padding:6px 16px;font-size:11px;}
+#tab-home .home-more-btn:hover{border-color:var(--accent);color:var(--accent);}
+#tab-home .roster-table{width:100%;}       /* both panels' tables span the panel, short groups included */
+
+/* ── HOME polish (Spec EF) — left-aligned name cells, one shared key ── */
+#tab-home .roster-name-cell{text-align:left;}                 /* name, record, team · pos share one left edge */
+.home-id{flex:1 1 auto;align-items:flex-start;}
+.home-id>*{max-width:100%;}
+.home-key-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;margin:-4px 0 14px;font-size:11px;line-height:1.4;color:var(--text2);}
+.home-key-row .home-key-item{display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px;}
+.home-key-row .home-key-item>span{margin-left:3px;}
+.home-key-row .home-key-end{margin:0 2px;color:var(--text2);}
+.home-key-sw{background:currentColor;}                          /* colour = the cell tint class it carries */
+
+/* ── HOME (Spec G) — shooting % below its volume floor: muted, untinted, no percentile ── */
+#tab-home .roster-raw-val.home-muted{color:var(--text3);font-weight:400;opacity:0.75;cursor:help;}
