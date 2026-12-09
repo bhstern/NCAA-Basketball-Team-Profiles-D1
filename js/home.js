@@ -94,6 +94,10 @@ const HC = {
   ftr_d:    hc('ft_rate_def','FT Rate Allowed',{asc:true}),
   ftp:      hc('ft_pct_off','FT%'),
   blk_d:    hc('blk_pct_def','Block%'),
+  blk_o:    hc('blk_pct_off','Own Shots Blocked%',{asc:true,
+              tipText:'Share of your own shots that get blocked. Lower is better.'}),
+  orb_net:  hc('orb_rate_net','Net ORB%',{fmt:v => (v>0?'+':'')+(v*100).toFixed(1)+'%',
+              tipText:'Your offensive rebound rate minus your opponents\' offensive rebound rate.'}),
   ast:      hc('ast_pct_off','Assist Rate'),
   ast_d:    hc('ast_pct_def','Opp Assist Rate',{asc:true}),
   tempo:    hc('adj._t','Adj Tempo',{style:true}),
@@ -111,8 +115,8 @@ const HOME_TEAM_GROUPS = [
     hs('off_threes_rate_total'), hc('off_threes_fg')]},
   {name:'Shot Defense', cols:[HC.efg_d, hs('def_rim_rate_total'), hc('def_rim_fg',null,{asc:true}),
     hs('def_long_twos_rate_total'), hc('def_long_twos_fg',null,{asc:true}), hs('def_threes_rate_total'), hc('def_threes_fg',null,{asc:true})]},
-  {name:'Rebounding', cols:[HC.orb, HC.drb]},
-  {name:'Ball Security', cols:[HC.tov, HC.tov_d, HC.ast, HC.ast_d]},
+  {name:'Rebounding', cols:[HC.orb, HC.drb, HC.orb_net]},
+  {name:'Ball Security', cols:[HC.tov, HC.tov_d, HC.ast, HC.ast_d, HC.blk_o]},
   {name:'Free Throws', cols:[HC.ftr, HC.ftp, HC.ftr_d]},
   {name:'Style', cols:[HC.tempo, hs('off_rim_rate_total'), hs('off_long_twos_rate_total'), hs('off_threes_rate_total'),
     {...HC.ast, style:true}]},
@@ -372,6 +376,11 @@ const PC = {
   aft:pMA('ft_att_pg', 'ft_made_pg', 'FT M/A'), ftp:pc('ft_pct'),
   r3:pc('three_rate', {style:true}), rrim:pc('rim_rate', {style:true}), rmid:pc('midrange_rate', {style:true}),
   p100:pc('three_p_per_100', {style:true}), ftr:pc('ft_rate'),       // FT Rate: quality (higher = better)
+  // FGA/G: the stored fga_pg, a volume stat: neutral (no tint, no percentile), no floor
+  fga:pc('fga_pg', {label:'FGA/G', noPct:true, fmt:v => fmtNumE(v, 1), tipText:'Field-goal attempts per game.'}),
+  // Shot Zones: stored made/attempted per game (Explorer fmtMAE) + zone FG% (Explorer format)
+  arim:pMA('rim_att_pg', 'rim_made_pg', 'Rim M/A'), fgrim:pc('rim_fg_pct', {label:'Rim FG%'}),
+  amid:pMA('midrange_att_pg', 'midrange_made_pg', 'Mid M/A'), fgmid:pc('midrange_fg_pct', {label:'Mid FG%'}),
   ast:pc('astpg'), ato:pc('ast_tov_ratio'), astp:pc('ast_pct'), tov:pc('tov_pct', {asc:true}),
   reb:pc('rebpg'), orp:pc('or_pct'), drp:pc('dr_pct'), r40:pc('reb_per_40'),
   stl:pc('stlpg'), blk:pc('blkpg'), stlp:pc('stl_pct'), blkp:pc('blk_pct'), stk:pc('stocks_per_40'),
@@ -380,7 +389,8 @@ const HOME_PLAYER_GROUPS = [
   {name:'Impact', cols:[PC.bpm, PC.obpm, PC.dbpm, PC.ortg, PC.drtg, PC.usg]},
   {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg]},
   {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.aft, PC.ftp]},
-  {name:'Shot Profile', cols:[PC.r3, PC.rrim, PC.rmid, PC.p100, PC.ftr]},
+  {name:'Shot Profile', sort:'three_rate', cols:[PC.fga, PC.r3, PC.rrim, PC.rmid, PC.p100, PC.ftr]},
+  {name:'Shot Zones', sort:'rim_att_pg', cols:[PC.arim, PC.fgrim, PC.amid, PC.fgmid, PC.a3, PC.fg3]},
   {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.usg, PC.tov]},
   {name:'Rebounding', cols:[PC.reb, PC.orp, PC.drp, PC.r40]},
   {name:'Defense', cols:[PC.dbpm, PC.drtg, PC.stl, PC.blk, PC.stlp, PC.blkp, PC.stk]},
@@ -389,8 +399,10 @@ const homePlayerGroup = name => HOME_PLAYER_GROUPS.find(g => g.name === name) ||
 // Volume floors: applied only while sorting by that column. Attempts are stored at 1 decimal,
 // so the FGA sum gets a tiny epsilon (1.9 + 2.1 must count as 4.0).
 const HOME_FGA = r => (r.two_att_pg || 0) + (r.three_att_pg || 0);
+const HOME_FGA_STORED = r => r.fga_pg || 0;     // Shot Profile rates: the stored FGA/G (Spec I)
 // Sort floor = the FULL threshold: while sorting by one of these columns only players at or above
-// `min` appear (caption `cap`). FGA/G (two_att_pg + three_att_pg) is used internally only.
+// `min` appear (caption `cap`). eFG% / TS% use FGA/G as two_att_pg + three_att_pg; the four Shot
+// Profile rates use the stored fga_pg; Rim / Mid FG% use the stored zone attempts per game.
 // `pct`: a shooting percentage (zero attempts -> dash); the Shot Profile rates are not.
 const HOME_FLOORS = {
   three_fg_pct:{min:2.0, att:r => r.three_att_pg || 0, cap:'Min. 2.0 3PA/G', what:'three-point', unit:'3PA', pct:true},
@@ -398,14 +410,16 @@ const HOME_FLOORS = {
   ft_pct:{min:1.5, att:r => r.ft_att_pg || 0, cap:'Min. 1.5 FTA/G', what:'free-throw', unit:'FTA', pct:true},
   efg:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA', pct:true},
   ts:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA', pct:true},
-  three_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
-  rim_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
-  midrange_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
-  ft_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  three_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  rim_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  midrange_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  ft_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  rim_fg_pct:{min:2.0, att:r => r.rim_att_pg || 0, cap:'Min. 2.0 rim FGA/G', what:'rim', unit:'rim FGA', pct:true},
+  midrange_fg_pct:{min:1.5, att:r => r.midrange_att_pg || 0, cap:'Min. 1.5 mid FGA/G', what:'mid-range', unit:'mid FGA', pct:true},
 };
 // Lower bound of the FADED band (ranked, shown faded); below it the value is gray and unranked.
 const HOME_DISPLAY_FLOORS = {three_fg_pct:1.0, two_fg_pct:2.0, ft_pct:1.0, efg:2.0, ts:2.0,
-  three_rate:2.0, rim_rate:2.0, midrange_rate:2.0, ft_rate:2.0};
+  three_rate:2.0, rim_rate:2.0, midrange_rate:2.0, ft_rate:2.0, rim_fg_pct:1.0, midrange_fg_pct:1.0};
 // Display state of a floored cell (display only: sorting, floors, URLs and raw values unchanged):
 // null = full (tint + number); {kind:'faded'} muted tint + number; {kind:'below'} gray, no number;
 // {kind:'none'} attempts display 0.0 -> dash.
