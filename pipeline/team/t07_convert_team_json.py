@@ -52,11 +52,32 @@ HOME_TEAM_STATS = {            # stored stat -> decimals of the raw value
     "off_rim_rate_total": 3, "off_long_twos_rate_total": 3, "off_threes_rate_total": 3,
     "def_rim_rate_total": 3, "def_long_twos_rate_total": 3, "def_threes_rate_total": 3,
     "adj._t": 1, "talent": 1, "exp.": 2, "avg_hgt.": 1, "eff._hgt.": 1,
+    # Spec I (appended): own shots blocked (Torvik "Blked %"; t06 ranks it lower-is-better, so
+    # its percentile is already higher = better) and the derived Net ORB% (below)
+    "blk_pct_off": 3, "orb_rate_net": 3,
 }
 # DRB% is stored as the value the site DISPLAYS: core.js STAT_CATS shows orb_rate_def as
 # (1 - v). Its percentile is orb_rate_def_pct unchanged: t06 ranks orb_rate_def
 # lower-is-better, so a high pct already means a high DRB%.
 HOME_TEAM_DERIVED = {"drb_rate_def": "orb_rate_def"}   # stored stat -> source column (1 - v)
+# Computed here (no source column): Net ORB% = orb_rate_off - orb_rate_def (the opponents'
+# offensive rebound rate), higher = better, and its national percentile within the season,
+# home_rank_pct (= t06's pandas rank(pct=True), average ties). The spec names orb_rate_off as
+# the source column (an input that exists in every cbb file); the value comes from
+# home_team_computed().
+HOME_TEAM_COMPUTED = {"orb_rate_net": ("orb_rate_off", "orb_rate_def")}
+# TEAM PROFILE DISPLAY ROUNDING (see p107.HOME_PLAYER_X100): every stored stat equals the value
+# the Team Profile displays. 0-1 fractions shown as (v*100).toFixed(1)+'%' (STAT_CATS and the
+# shot table) are stored as half_up(v*100, 1) / 100; the rest as half_up(v, decimals) (toFixed).
+# DRB% is shown as ((1 - v)*100).toFixed(1). The Team Profile's sign on a zero ("+0.000") is
+# not reproduced (Home shows "0.000"), accepted (Spec I).
+HOME_TEAM_X100 = {"elite_sos_rate", "efg_rate_off", "tov_rate_off", "orb_rate_off", "ft_rate_off",
+                  "ft_pct_off", "efg_rate_def", "tov_rate_def", "drb_rate_def", "ft_rate_def",
+                  "ast_pct_off", "ast_pct_def", "blk_pct_def", "blk_pct_off", "orb_rate_net",
+                  "off_rim_fg", "off_long_twos_fg", "off_threes_fg",
+                  "def_rim_fg", "def_long_twos_fg", "def_threes_fg",
+                  "off_rim_rate_total", "off_long_twos_rate_total", "off_threes_rate_total",
+                  "def_rim_rate_total", "def_long_twos_rate_total", "def_threes_rate_total"}
 
 
 def home_team_columns():
@@ -68,30 +89,85 @@ def home_team_columns():
 
 def home_team_spec():
     """[(column, source column, decimals or None for identity, transform)] in column order.
-    transform: "same" or "one_minus" (raw only; a percentile is always copied)."""
+    transform: "same", "one_minus" (raw only; its percentile is copied) or "computed" (the value
+    is home_team_computed()[row][column]; the source column named is its first input)."""
     spec = [(c, c, None, "same") for c in HOME_TEAM_ID_COLS]
     for stat, dec in HOME_TEAM_STATS.items():
+        if stat in HOME_TEAM_COMPUTED:
+            src = HOME_TEAM_COMPUTED[stat][0]
+            spec.append((stat, src, dec, "computed"))
+            spec.append((f"{stat}_pct", src, HOME_PCT_DECIMALS, "computed"))
+            continue
         src = HOME_TEAM_DERIVED.get(stat, stat)
         spec.append((stat, src, dec, "one_minus" if stat in HOME_TEAM_DERIVED else "same"))
         spec.append((f"{stat}_pct", f"{src}_pct", HOME_PCT_DECIMALS, "same"))
     return spec
 
 
-def home_round(v, dec, transform="same"):
-    """Round one cell for a Home file; None/NaN -> None, identity (dec None) unchanged."""
+def home_rank_pct(values):
+    """National percentile within the season, exactly t06's pandas Series.rank(pct=True)
+    (method "average": tied values share the mean of their ranks; rank / number of non-null
+    values). Higher value -> higher percentile. None stays None."""
+    xs = sorted((v, i) for i, v in enumerate(values) if v is not None)
+    n, out, j = len(xs), [None] * len(values), 0
+    while j < n:
+        k = j
+        while k + 1 < n and xs[k + 1][0] == xs[j][0]:
+            k += 1
+        for t in range(j, k + 1):
+            out[xs[t][1]] = ((j + 1 + k + 1) / 2) / n
+        j = k + 1
+    return out
+
+
+def home_team_computed(records):
+    """Per row {column: unrounded value} for HOME_TEAM_COMPUTED and their percentiles, from the
+    cbb rows exactly as the site reads them."""
+    out = [{} for _ in records]
+    for stat, (a, b) in HOME_TEAM_COMPUTED.items():
+        vals = [None if r.get(a) is None or r.get(b) is None else float(r[a]) - float(r[b])
+                for r in records]
+        for o, v, p in zip(out, vals, home_rank_pct(vals)):
+            o[stat], o[f"{stat}_pct"] = v, p
+    return out
+
+
+def home_half_up(v, dec):
+    """JS Number.prototype.toFixed(dec): half up (away from zero) on the exact binary value."""
+    from decimal import Decimal, ROUND_HALF_UP
+    return float(Decimal(float(v)).quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP)) + 0.0
+
+
+def home_round(v, dec, transform="same", col=None):
+    """Round one cell for a Home file; None/NaN -> None, identity (dec None) unchanged.
+    Stats (col given, not a percentile) get the Team Profile's display rounding."""
     if dec is None:
         return v
     if v is None or (isinstance(v, float) and v != v):
         return None
     v = float(v)
-    return round(1 - v if transform == "one_minus" else v, dec)
+    if transform == "one_minus":
+        v = 1 - v
+    if col is None or col.endswith("_pct") and col[:-4] in HOME_TEAM_STATS:
+        return round(v, dec)                          # percentiles: unchanged
+    if col in HOME_TEAM_X100:
+        return round(home_half_up(v * 100, dec - 2) / 100, dec) + 0.0
+    return home_half_up(v, dec)
+
+
+def home_team_cell(col, src, dec, tr, record, computed):
+    """The stored value of one cell (the ONE definition; row_invariants uses it as the pin)."""
+    v = computed[col] if tr == "computed" else record.get(src)
+    return home_round(v, dec, "same" if tr == "computed" else tr, col)
 
 
 def build_home_teams(records):
     """records: cbb_{Y}.json rows (list of dicts) -> the columnar home_teams payload."""
     spec = home_team_spec()
+    comp = home_team_computed(records)
     return {"columns": [c for c, *_ in spec],
-            "rows": [[home_round(r[src], dec, tr) for _, src, dec, tr in spec] for r in records]}
+            "rows": [[home_team_cell(c, src, dec, tr, r, cr) for c, src, dec, tr in spec]
+                     for r, cr in zip(records, comp)]}
 
 
 def run(year, paths):

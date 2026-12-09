@@ -68,16 +68,33 @@ HOME_PLAYER_STATS = {          # stat -> decimals of the raw value
     # Defense
     "stlpg": 1, "blkpg": 1, "stl_pct": 1, "blk_pct": 1, "stocks_per_40": 1,
 }
-HOME_PLAYER_NO_PCT = {"three_att_pg", "two_att_pg", "ft_att_pg"}   # no percentile column exists
+HOME_PLAYER_NO_PCT = {"three_att_pg", "two_att_pg", "ft_att_pg",   # no percentile column
+                      "fga_pg", "rim_att_pg", "rim_made_pg", "midrange_att_pg", "midrange_made_pg"}
 # Makes per game, read straight from the explorer file (never attempts x FG%), appended AFTER
 # every other column so readers of the older column list are unaffected. No percentile.
 # made column -> its attempts column (row_invariants: made <= attempts + 0.05).
 HOME_PLAYER_MADE = {"three_made_pg": "three_att_pg", "two_made_pg": "two_att_pg", "ft_made_pg": "ft_att_pg"}
 HOME_MADE_DECIMALS = 1
-# Home shows these as "made/attempted" strings that must equal the Explorer's (fmtMAE: JS
-# toFixed(1) of the stored value). toFixed rounds the exact binary value half UP; Python's
-# round() rounds exact ties (x.25, x.75) to even, so these six use home_round_half_up instead.
-HOME_PLAYER_HALF_UP = set(HOME_PLAYER_MADE) | set(HOME_PLAYER_MADE.values())
+# Zone columns (Spec I), appended AFTER the made columns, in this order: stat -> decimals.
+# Per-game attempts / makes and FGA/G have no percentile (HOME_PLAYER_NO_PCT); the two zone
+# FG% get their national percentile `<stat>_pct` right after them.
+HOME_PLAYER_ZONES = {"fga_pg": 1, "rim_att_pg": 1, "rim_made_pg": 1, "midrange_att_pg": 1,
+                     "midrange_made_pg": 1, "rim_fg_pct": 3, "midrange_fg_pct": 3}
+HOME_PLAYER_ZONE_MADE = {"rim_made_pg": "rim_att_pg", "midrange_made_pg": "midrange_att_pg"}
+HOME_PLAYER_MADE_PAIRS = {**HOME_PLAYER_MADE, **HOME_PLAYER_ZONE_MADE}   # made -> attempts
+# EXPLORER DISPLAY ROUNDING. Every stored stat (not the identity columns, not the percentiles)
+# is rounded so that Home's string equals the Explorer's string for the same player. The
+# Explorer formats the full-precision source with JS toFixed, which rounds the exact binary
+# value half UP (away from zero); Python's round() rounds exact ties (x.25, 0.3125) to even,
+# and storing that then re-formatting it is a double rounding. So:
+#   0-1 fractions the Explorer shows as percentages ((v*100).toFixed(1)): HOME_PLAYER_X100,
+#       stored as half_up(v*100, 1) / 100 (3 decimals);
+#   everything else (toFixed(d) of the value): half_up(v, d).
+# The one known remaining difference is the Explorer's sign on a zero (fmtSignE shows "+0.0" /
+# "-0.0" for BPM values that round to zero; Home shows "0.0"), accepted (Spec I).
+HOME_PLAYER_X100 = {"three_fg_pct", "two_fg_pct", "ft_pct", "three_rate", "rim_rate",
+                    "midrange_rate", "ft_rate", "rim_fg_pct", "midrange_fg_pct"}
+HOME_PLAYER_HALF_UP = (set(HOME_PLAYER_STATS) | set(HOME_PLAYER_MADE) | set(HOME_PLAYER_ZONES))
 HOME_TIER1 = "Tier 1"
 HOME_TIER2 = "Tier 2"
 
@@ -89,6 +106,10 @@ def home_player_columns():
         if stat not in HOME_PLAYER_NO_PCT:
             cols.append(f"{stat}_pct")
     cols.extend(HOME_PLAYER_MADE)
+    for stat in HOME_PLAYER_ZONES:
+        cols.append(stat)
+        if stat not in HOME_PLAYER_NO_PCT:
+            cols.append(f"{stat}_pct")
     return cols
 
 
@@ -100,6 +121,10 @@ def home_player_spec():
         if stat not in HOME_PLAYER_NO_PCT:
             spec.append((f"{stat}_pct", f"{stat}_pct", HOME_PCT_DECIMALS))
     spec.extend((c, c, HOME_MADE_DECIMALS) for c in HOME_PLAYER_MADE)
+    for stat, dec in HOME_PLAYER_ZONES.items():
+        spec.append((stat, stat, dec))
+        if stat not in HOME_PLAYER_NO_PCT:
+            spec.append((f"{stat}_pct", f"{stat}_pct", HOME_PCT_DECIMALS))
     return spec
 
 
@@ -112,11 +137,21 @@ def _home_round(v, dec):
 
 
 def home_round_half_up(v, dec):
-    """Round like JS Number.prototype.toFixed(dec) for v >= 0: half up on the exact binary value."""
+    """Round like JS Number.prototype.toFixed(dec): half up (away from zero) on the exact binary
+    value. -0.0 is stored as 0.0."""
     from decimal import Decimal, ROUND_HALF_UP
     if v is None or (isinstance(v, float) and v != v):
         return None
-    return float(Decimal(float(v)).quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP))
+    return float(Decimal(float(v)).quantize(Decimal(1).scaleb(-dec), rounding=ROUND_HALF_UP)) + 0.0
+
+
+def home_display_round(col, v, dec):
+    """The stored value of a Home stat cell: the Explorer's displayed value (see HOME_PLAYER_X100)."""
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    if col in HOME_PLAYER_X100:      # JS: (v*100).toFixed(1) -> back to a fraction, dec decimals
+        return round(home_round_half_up(float(v) * 100, dec - 2) / 100, dec) + 0.0
+    return home_round_half_up(v, dec)
 
 
 def build_home_players(records):
@@ -124,7 +159,7 @@ def build_home_players(records):
     (t1 payload, t2 payload), both columnar, source order kept; no-tier rows dropped."""
     spec = home_player_spec()
     cols = [c for c, *_ in spec]
-    rnd = lambda col, v, dec: home_round_half_up(v, dec) if col in HOME_PLAYER_HALF_UP else _home_round(v, dec)
+    rnd = lambda col, v, dec: home_display_round(col, v, dec) if col in HOME_PLAYER_HALF_UP else _home_round(v, dec)
     row = lambda r: [rnd(col, r[src], dec) for col, src, dec in spec]
     t1 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER1]
     t2 = [row(r) for r in records if r["percentile_tier"] == HOME_TIER2]

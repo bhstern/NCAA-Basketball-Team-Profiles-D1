@@ -170,10 +170,15 @@ def _home_fail(msg):
     raise HomeFileError(msg)
 
 
-def _check_cells(label, row, src, spec, pct_cols):
-    """Every cell equals its source cell within the rounding used; pct in [0,1]; finite."""
+def _check_cells(label, row, src, spec, pct_cols, computed=None):
+    """Every cell equals its source cell within the rounding used; pct in [0,1]; finite.
+    A "computed" team cell (t07.HOME_TEAM_COMPUTED) is compared with computed[column]."""
     for j, (col, src_col, dec, *tr) in enumerate(spec):
-        v, s = row[j], src.get(src_col)
+        if tr and tr[0] == "computed":
+            v, s = row[j], computed[col]
+            tr = ["same"]
+        else:
+            v, s = row[j], src.get(src_col)
         if dec is None:
             if v != s:
                 _home_fail(f"{label} {col}: {v!r} != source {src_col} {s!r}")
@@ -201,11 +206,44 @@ def check_home_teams(home, source_records):
         _home_fail(f"home_teams has {len(rows)} rows, source cbb file has {len(source_records)}")
     spec = t07.home_team_spec()
     pct_cols = {f"{s}_pct" for s in t07.HOME_TEAM_STATS}
-    for i, (row, src) in enumerate(zip(rows, source_records)):
+    comp = t07.home_team_computed(source_records)
+    cols = home["columns"]
+    for i, (row, src, cr) in enumerate(zip(rows, source_records, comp)):
+        label = f"home_teams row {i} ({src.get('team_name')})"
         if len(row) != len(spec):
             _home_fail(f"home_teams row {i} has {len(row)} cells, expected {len(spec)}")
-        _check_cells(f"home_teams row {i} ({src.get('team_name')})", row, src, spec, pct_cols)
+        _check_cells(label, row, src, spec, pct_cols, cr)
+        # pin: every stat cell is exactly the Team Profile's displayed value (t07 display rounding)
+        for j, (col, src_col, dec, tr) in enumerate(spec):
+            if dec is None or col in pct_cols:
+                continue
+            want = t07.home_team_cell(col, src_col, dec, tr, src, cr)
+            if row[j] != want:
+                _home_fail(f"{label} {col}: {row[j]!r} != Team Profile display rounding ({want!r})")
+    _check_home_net(rows, cols, source_records)
     return len(rows)
+
+
+def _check_home_net(rows, cols, source_records):
+    """Net ORB% (t07.HOME_TEAM_COMPUTED): equals orb_rate_off - orb_rate_def within 0.0005 for
+    every row; its percentile lies in [0, 1], tops out at 1.0 and never falls as Net ORB% rises
+    (checked independently of home_rank_pct); blk_pct_off_pct also in [0, 1]."""
+    n, p = cols.index("orb_rate_net"), cols.index("orb_rate_net_pct")
+    for row, src in zip(rows, source_records):
+        label = f"home_teams ({src.get('team_name')})"
+        want = float(src["orb_rate_off"]) - float(src["orb_rate_def"])
+        if row[n] is None or abs(row[n] - want) > 0.0005 + 1e-9:
+            _home_fail(f"{label} orb_rate_net {row[n]!r} != orb_rate_off - orb_rate_def {want!r}")
+        for c in ("orb_rate_net_pct", "blk_pct_off_pct"):
+            v = row[cols.index(c)]
+            if v is None or not 0 <= v <= 1:
+                _home_fail(f"{label} {c}: {v!r} outside [0, 1]")
+    pairs = sorted((float(s["orb_rate_off"]) - float(s["orb_rate_def"]), r[p])
+                   for r, s in zip(rows, source_records))
+    if any(b[1] < a[1] - 1e-9 for a, b in zip(pairs, pairs[1:])):
+        _home_fail("orb_rate_net_pct falls while Net ORB% rises (not a higher-is-better percentile)")
+    if rows and abs(pairs[-1][1] - 1.0) > 1e-9:
+        _home_fail(f"orb_rate_net_pct of the best Net ORB% is {pairs[-1][1]!r}, not 1.0")
 
 
 def check_home_players(t1, t2, source_compact):
@@ -227,7 +265,8 @@ def check_home_players(t1, t2, source_compact):
     if not t1["rows"] and not t2["rows"]:
         _home_fail("home player files are both empty")
     spec = p107.home_player_spec()
-    pct_cols = {f"{s}_pct" for s in p107.HOME_PLAYER_STATS if s not in p107.HOME_PLAYER_NO_PCT}
+    pct_cols = {f"{s}_pct" for s in list(p107.HOME_PLAYER_STATS) + list(p107.HOME_PLAYER_ZONES)
+                if s not in p107.HOME_PLAYER_NO_PCT}
     for name, f, srows in (("home_players_t1", t1, src_t1), ("home_players_t2", t2, src_t2)):
         for i, (row, s) in enumerate(zip(f["rows"], srows)):   # same rows, same order as the source
             if len(row) != len(spec):
@@ -260,19 +299,40 @@ def check_home_players(t1, t2, source_compact):
 
 
 def _check_home_made(t1, t2, src_t1, src_t2):
-    """Makes per game (p107.HOME_PLAYER_MADE): present in both files; finite and >= 0 or null;
-    made <= attempts + 0.05; made not null when attempts > 0; and the six made / attempts cells
-    equal the Explorer's display rounding (home_round_half_up) exactly, so Home's "M/A" strings
-    are the Explorer's."""
+    """Makes per game and the zone columns (p107.HOME_PLAYER_MADE, HOME_PLAYER_ZONES): present in
+    both files; made / attempts / FGA finite and >= 0 or null; made <= attempts + 0.05; made not
+    null when attempts > 0; FGA/G = 2PA/G + 3PA/G within 0.15; rim + mid attempts never above
+    2PA/G + 0.15 (one-sided: some two-point attempts have no shot location; a null zone counts
+    as 0); and EVERY stat cell equals the Explorer's display rounding (p107.home_display_round)
+    exactly, so Home's strings are the Explorer's."""
     from pipeline.player import p107_convert_player_json as p107
+    dec = {c: d for c, _, d in p107.home_player_spec()}
+    counts = [c for c in p107.HOME_PLAYER_NO_PCT | set(p107.HOME_PLAYER_MADE)]
+    zone_cols = [c for c in p107.home_player_columns()
+                 if c in p107.HOME_PLAYER_ZONES or c[:-4] in p107.HOME_PLAYER_ZONES]
     for name, f, srows in (("home_players_t1", t1, src_t1), ("home_players_t2", t2, src_t2)):
         cols = f["columns"]
-        missing = [c for c in p107.HOME_PLAYER_MADE if c not in cols]
+        missing = [c for c in list(p107.HOME_PLAYER_MADE) + zone_cols if c not in cols]
         if missing:
-            _home_fail(f"{name} lacks made columns {missing}")
+            _home_fail(f"{name} lacks made / zone columns {missing}")
+        at = lambda row, c: row[cols.index(c)]
         for i, (row, s) in enumerate(zip(f["rows"], srows)):
             label = f"{name} row {i} ({s.get('name')}, {s.get('team')})"
-            for made, att in p107.HOME_PLAYER_MADE.items():
+            for c in counts:
+                v = at(row, c)
+                if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != v
+                                      or v in (float("inf"), float("-inf")) or v < 0):
+                    _home_fail(f"{label} {c}: {v!r} is not a finite number >= 0")
+            fga, two, three = at(row, "fga_pg"), at(row, "two_att_pg"), at(row, "three_att_pg")
+            if None in (fga, two, three):
+                if (fga, two, three) != (None, None, None):
+                    _home_fail(f"{label} fga_pg {fga!r} / two_att_pg {two!r} / three_att_pg {three!r}: partly null")
+            elif abs(fga - (two + three)) > 0.15 + 1e-9:
+                _home_fail(f"{label} fga_pg {fga!r} != two_att_pg {two!r} + three_att_pg {three!r} (beyond 0.15)")
+            zones = (at(row, "rim_att_pg") or 0) + (at(row, "midrange_att_pg") or 0)
+            if zones > (two or 0) + 0.15 + 1e-9:
+                _home_fail(f"{label} rim_att_pg + midrange_att_pg {zones!r} > two_att_pg {two!r} + 0.15")
+            for made, att in p107.HOME_PLAYER_MADE_PAIRS.items():
                 m, a = row[cols.index(made)], row[cols.index(att)]
                 if m is not None:
                     if isinstance(m, bool) or not isinstance(m, (int, float)) or m != m or m in (float("inf"), float("-inf")) or m < 0:
@@ -282,7 +342,7 @@ def _check_home_made(t1, t2, src_t1, src_t2):
                 elif a is not None and a > 0:
                     _home_fail(f"{label} {made} is null but {att} is {a!r}")
             for c in p107.HOME_PLAYER_HALF_UP:
-                v, want = row[cols.index(c)], p107.home_round_half_up(s.get(c), p107.HOME_MADE_DECIMALS)
+                v, want = row[cols.index(c)], p107.home_display_round(c, s.get(c), dec[c])
                 if v != want:
                     _home_fail(f"{label} {c}: {v!r} != Explorer display rounding of {s.get(c)!r} ({want!r})")
 
