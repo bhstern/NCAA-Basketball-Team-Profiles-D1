@@ -181,11 +181,19 @@ function renderLeaderboard(container, cfg){
     cfg.cols.forEach(c => {
       const v = r[c.key];
       const txt = c.text ? c.text(r) : (v === null || v === undefined ? '—' : c.fmt(v));
-      const mute = cfg.mute ? cfg.mute(r, c) : null;
-      const t = mute ? '' : tint(r, c), pn = mute || v === null || v === undefined ? null : pctOf(r, c);
-      const cell = mute ? `<span class="roster-raw-val home-muted" title="${mute}">${txt}</span>`
-        : pn === null ? `<span class="roster-raw-val ${t}">${txt}</span>`
-        : `<div class="roster-pct-cell"><span class="roster-raw-val ${t}">${txt}</span><span class="roster-pct-num ${t}">${pn}</span></div>`;
+      const st = cfg.state ? cfg.state(r, c) : null;
+      let cell;
+      if (st && st.kind !== 'faded') {          // below the faded band, or no attempts: gray, untinted, no number
+        cell = `<span class="roster-raw-val home-muted" title="${st.tip}">${st.kind === 'none' ? '—' : txt}</span>`;
+      } else {
+        let t = tint(r, c);
+        const pn = v === null || v === undefined ? null : pctOf(r, c);
+        // faded: quality tints use their .pct-*-muted variant; style bands have none -> .home-faded opacity
+        if (st && t) t = /^pct-(elite|good|avg|below|poor)$/.test(t) ? t + '-muted' : t + (/-muted$/.test(t) ? '' : ' home-faded');
+        const tip = st ? ` title="${st.tip}"` : '';
+        cell = pn === null ? `<span class="roster-raw-val ${t}"${tip}>${txt}</span>`
+          : `<div class="roster-pct-cell"${tip}><span class="roster-raw-val ${t}">${txt}</span><span class="roster-pct-num ${t}">${pn}</span></div>`;
+      }
       h += `<td class="roster-stat-td${c.key === cfg.sort.key ? ' explorer-col-sorted' : ''}">${cell}</td>`;
     });
     h += `</tr>`;
@@ -373,7 +381,7 @@ const HOME_PLAYER_GROUPS = [
   {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg]},
   {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.aft, PC.ftp]},
   {name:'Shot Profile', cols:[PC.r3, PC.rrim, PC.rmid, PC.p100, PC.ftr]},
-  {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.tov]},
+  {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.usg, PC.tov]},
   {name:'Rebounding', cols:[PC.reb, PC.orp, PC.drp, PC.r40]},
   {name:'Defense', cols:[PC.dbpm, PC.drtg, PC.stl, PC.blk, PC.stlp, PC.blkp, PC.stk]},
 ];
@@ -381,18 +389,35 @@ const homePlayerGroup = name => HOME_PLAYER_GROUPS.find(g => g.name === name) ||
 // Volume floors: applied only while sorting by that column. Attempts are stored at 1 decimal,
 // so the FGA sum gets a tiny epsilon (1.9 + 2.1 must count as 4.0).
 const HOME_FGA = r => (r.two_att_pg || 0) + (r.three_att_pg || 0);
+// Sort floor = the FULL threshold: while sorting by one of these columns only players at or above
+// `min` appear (caption `cap`). FGA/G (two_att_pg + three_att_pg) is used internally only.
+// `pct`: a shooting percentage (zero attempts -> dash); the Shot Profile rates are not.
 const HOME_FLOORS = {
-  three_fg_pct:{min:2.0, att:r => r.three_att_pg || 0, cap:'Min. 2.0 3PA/G', what:'three-point'},
-  two_fg_pct:{min:3.0, att:r => r.two_att_pg || 0, cap:'Min. 3.0 2PA/G', what:'two-point'},
-  ft_pct:{min:1.5, att:r => r.ft_att_pg || 0, cap:'Min. 1.5 FTA/G', what:'free-throw'},
-  efg:{min:4.0, att:HOME_FGA, cap:'Min. 4.0 FGA/G', what:'field-goal'},
-  ts:{min:4.0, att:HOME_FGA, cap:'Min. 4.0 FGA/G', what:'field-goal'},
+  three_fg_pct:{min:2.0, att:r => r.three_att_pg || 0, cap:'Min. 2.0 3PA/G', what:'three-point', unit:'3PA', pct:true},
+  two_fg_pct:{min:3.0, att:r => r.two_att_pg || 0, cap:'Min. 3.0 2PA/G', what:'two-point', unit:'2PA', pct:true},
+  ft_pct:{min:1.5, att:r => r.ft_att_pg || 0, cap:'Min. 1.5 FTA/G', what:'free-throw', unit:'FTA', pct:true},
+  efg:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA', pct:true},
+  ts:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA', pct:true},
+  three_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  rim_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  midrange_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
+  ft_rate:{min:3.0, att:HOME_FGA, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
 };
-// Below its floor a shooting percentage is shown muted: no tint, no percentile number (display only;
-// sorting, floors, captions and raw values are unchanged).
-function homeBelowFloor(r, col){
+// Lower bound of the FADED band (ranked, shown faded); below it the value is gray and unranked.
+const HOME_DISPLAY_FLOORS = {three_fg_pct:1.0, two_fg_pct:2.0, ft_pct:1.0, efg:2.0, ts:2.0,
+  three_rate:2.0, rim_rate:2.0, midrange_rate:2.0, ft_rate:2.0};
+// Display state of a floored cell (display only: sorting, floors, URLs and raw values unchanged):
+// null = full (tint + number); {kind:'faded'} muted tint + number; {kind:'below'} gray, no number;
+// {kind:'none'} attempts display 0.0 -> dash.
+function homeShotState(r, col){
   const f = HOME_FLOORS[col.key];
-  return f && f.att(r) < f.min - 1e-9 ? `Below ${f.min.toFixed(1)} ${f.what} attempts per game: not ranked.` : null;
+  if (!f) return null;
+  const a = f.att(r);
+  if (f.pct && a < 0.05) return {kind:'none', tip:'No attempts.'};
+  if (a >= f.min - 1e-9) return null;
+  if (a >= HOME_DISPLAY_FLOORS[col.key] - 1e-9)
+    return {kind:'faded', tip:`Small sample (${a.toFixed(1)} ${f.unit} per game): ranked, shown faded.`};
+  return {kind:'below', tip:`Below ${f.min.toFixed(1)} ${f.what} attempts per game: not ranked.`};
 }
 const HOME_POS = [['all','All'],['Guard','Guards'],['Wing','Wings'],['Big','Bigs']];
 const HOME_TIERS = [['1','Tier 1'],['12','Tier 1+2']];
@@ -401,7 +426,12 @@ const HOME_TIER_TIP = 'Tier 1 = 10+ games and 10+ MPG. Tier 1+2 also includes pl
 // Season default: Tier 1 once percentiles are active, else Tier 1+2. An explicit choice (hp_tier) wins.
 function homeTier(){ return HOME.player.tier || (pctActive(HOME.year) ? '1' : '12'); }
 
+function homePlayersYear(){             // player caches belong to the season on screen
+  const P = HOME.players;
+  if (P.year !== HOME.year) Object.assign(P, {year:HOME.year, t1:null, t2:null, pending:{}, failed:false});
+}
 function homeLoadPlayers(keys){
+  homePlayersYear();
   const P = HOME.players;
   const base = HOME.testYear ? '_test_data/' : 'data/';
   return Promise.all(keys.map(k => {
@@ -432,7 +462,7 @@ function homePlayerControls(){
 }
 function homeRenderPlayers(){
   const P = HOME.players, el = document.getElementById('home-player-table');
-  if (P.year !== HOME.year) Object.assign(P, {year:HOME.year, t1:null, t2:null, pending:{}, failed:false});
+  homePlayersYear();
   homePlayerControls();
   const tier = homeTier(), need = tier === '12' ? ['t1', 't2'] : ['t1'];
   if (need.some(k => !P[k])) {
@@ -461,7 +491,7 @@ function homeRenderPlayers(){
       + `${r.position ? ' \u00b7 ' + r.position : ''}</span></div>`},
     tint: homePlayerTint,
     pct: (r, c) => pctActive(HOME.year) ? lbPct(r, c) : null,     // early season: raw values only
-    mute: homeBelowFloor,
+    state: homeShotState,
     rowClass: r => r.percentile_tier === 'Tier 2' ? 'roster-tier2' : '',
     sortCaption: floor ? floor.cap : '',
     empty: 'No players match these filters. Try Tier 1+2 or another position.',
@@ -523,6 +553,7 @@ function homeKeyHtml(){
   const sw = cls => cls.map(c => `<i class="home-key-sw ${c}"></i>`).join('');
   return `<span class="home-key-item">${sw(HOME_KEY_QUALITY)}<span>Quality stats: poor to elite, by national percentile</span></span>`
     + `<span class="home-key-item"><span class="home-key-end">low</span>${sw(HOME_KEY_STYLE)}<span class="home-key-end">high</span><span>Style stats: not good or bad</span></span>`
+    + `<span class="home-key-item"><i class="home-key-sw pct-elite-muted"></i><span>Faded: small sample</span></span>`
     + `<span class="home-key-item">The number under each stat is its national percentile (players: among Tier 1 players).</span>`;
 }
 
@@ -593,6 +624,101 @@ function homeSearchPick(name){
   homeOpenTeam(name);
 }
 
+// ── player search (Home player rows: Tier 1 + Tier 2 of the season on screen) ───────────
+// The site's other player searches read the full Explorer year file (Shot Charts, ~3.7-5.4 MB gz)
+// or filter the Explorer table; Home searches the rows it already loads. If they are not loaded yet
+// (e.g. the mobile Teams view), the first focus fetches them with the panel's own loader.
+const homeFold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/[.'’]/g, '').replace(/\s+/g, ' ').trim();
+const HOME_PS = {active:-1, matches:[], loadYear:null, failedYear:null};
+function homePlayerPool(){
+  const P = HOME.players;
+  return P.year === HOME.year && P.t1 && P.t2 ? P.t1.concat(P.t2) : null;
+}
+function homePlayerSearchLoad(){           // once per season on screen (first focus or first keystroke)
+  if (homePlayerPool() || HOME_PS.loadYear === HOME.year) return;
+  const y = HOME_PS.loadYear = HOME.year;
+  homeLoadPlayers(['t1', 't2'])
+    .then(() => { homeRenderLive(); })
+    .catch(e => { HOME_PS.failedYear = y; console.error(e); })
+    .finally(() => { if (document.activeElement && document.activeElement.id === 'home-psearch') homePlayerSearchInput(); });
+}
+function homePlayerSearchMatches(q){
+  q = homeFold(q);
+  const pool = homePlayerPool();
+  if (!q || !pool) return [];
+  const scored = [];
+  pool.forEach(r => {
+    const n = homeFold(r.name);
+    const at = n.indexOf(q);
+    if (at < 0) return;
+    const rank = at === 0 ? 0 : (n[at - 1] === ' ' || n[at - 1] === '-') ? 1 : 2;   // start, word start, inside
+    scored.push([rank, r.percentile_tier === 'Tier 1' ? 0 : 1, -(r.minutes_per_game || 0), r]);
+  });
+  scored.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3].name.localeCompare(b[3].name));
+  return scored.slice(0, 8).map(x => x[3]);
+}
+function homePlayerSearchInput(){
+  const inp = document.getElementById('home-psearch'), menu = document.getElementById('home-psearch-menu');
+  if (!inp.value.trim()) { menu.style.display = 'none'; return; }
+  if (!homePlayerPool()) {
+    const failed = HOME_PS.failedYear === HOME.year;
+    if (!failed) homePlayerSearchLoad();
+    menu.innerHTML = `<div class="mf-check-item home-ps-note">${failed ? 'Could not load the players.' : 'Loading...'}</div>`;
+    menu.style.display = 'block'; return;
+  }
+  HOME_PS.matches = homePlayerSearchMatches(inp.value);
+  HOME_PS.active = HOME_PS.matches.length ? 0 : -1;
+  menu.innerHTML = HOME_PS.matches.length ? HOME_PS.matches.map((r, i) =>
+      `<div class="mf-check-item home-ps-item${i === HOME_PS.active ? ' home-ps-active' : ''}" data-i="${i}">`
+      + `<span class="home-ps-name">${r.name}</span><span class="home-sub">${r.team}${r.position ? ' \u00b7 ' + r.position : ''}</span></div>`).join('')
+    : `<div class="mf-check-item home-ps-note">No players match.</div>`;
+  menu.style.display = 'block';
+}
+function homePlayerSearchMove(d){
+  const n = HOME_PS.matches.length;
+  if (!n) return;
+  HOME_PS.active = (HOME_PS.active + d + n) % n;
+  document.querySelectorAll('#home-psearch-menu .home-ps-item').forEach((el, i) => {
+    el.classList.toggle('home-ps-active', i === HOME_PS.active);
+    if (i === HOME_PS.active) el.scrollIntoView({block:'nearest'});
+  });
+}
+function homePlayerSearchPick(i){
+  const r = HOME_PS.matches[i];
+  if (!r) return;
+  const inp = document.getElementById('home-psearch');
+  homeGA('home_search', {scope:'player', query_length: inp.value.length});   // length only, never the text
+  inp.value = ''; document.getElementById('home-psearch-menu').style.display = 'none';
+  inp.blur();
+  openPlayerProfile(r.player_id);
+}
+function homeWirePlayerSearch(){
+  const teamBox = document.querySelector('#tab-home .home-search');
+  const col = document.createElement('div');
+  col.className = 'home-searches';
+  teamBox.parentNode.insertBefore(col, teamBox);
+  col.appendChild(teamBox);                                     // the team search stays first, as it is
+  const box = document.createElement('div');
+  box.className = 'mf-dropdown-wrap home-search home-psearch';
+  box.innerHTML = `<input type="text" id="home-psearch" class="mf-search-input" placeholder="Search players..." autocomplete="off" aria-label="Search players"/>`
+    + `<div id="home-psearch-menu" class="mf-dropdown-menu" style="display:none"></div>`;
+  col.appendChild(box);
+  const inp = box.querySelector('input'), menu = box.querySelector('.mf-dropdown-menu');
+  inp.addEventListener('focus', () => { homePlayerSearchLoad(); if (inp.value.trim()) homePlayerSearchInput(); });
+  inp.addEventListener('input', homePlayerSearchInput);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); homePlayerSearchMove(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); homePlayerSearchMove(-1); }
+    else if (e.key === 'Enter') { if (HOME_PS.active >= 0 && menu.style.display !== 'none') homePlayerSearchPick(HOME_PS.active); }
+    else if (e.key === 'Escape') menu.style.display = 'none';
+  });
+  menu.addEventListener('mousedown', e => {                  // mousedown: before the input's blur
+    const it = e.target.closest('[data-i]'); if (it) { e.preventDefault(); homePlayerSearchPick(+it.dataset.i); }
+  });
+  inp.addEventListener('blur', () => { menu.style.display = 'none'; });
+}
+
 // ── wiring, render, routing ──────────────────────────────────────────────────
 function homeGA(name, params){ gaEvent(name, params); }        // nav.js: skipped on local dev
 function homeWire(){
@@ -640,6 +766,7 @@ function homeWire(){
     const it = e.target.closest('[data-team]'); if (it) { e.preventDefault(); homeSearchPick(it.dataset.team); }
   });
   inp.addEventListener('blur', () => { menu.style.display = 'none'; });
+  homeWirePlayerSearch();
 }
 function homeRender(){
   if (!HOME.teams) return;
