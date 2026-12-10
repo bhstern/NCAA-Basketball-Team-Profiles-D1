@@ -5,7 +5,7 @@ run_pipeline — build ONE season end to end, in order, inside the _rebuild sand
               (current season only, opt-in with --fetch)
     team      t02 shooting splits, t02 team stats, t03 check, t04, t05, t06
     player    p102, p103 check, p105, p105B check, p105C, p106, p106B check
-    convert   t07 team JSON, p107 player JSON
+    convert   t07 team JSON, p107 player JSON, p108 Home player search index (current season)
     assemble  multi-season JSON: this season + every other season's existing output
 
 Stops at the first stage that raises, and at the first BLOCKING gate that fails.
@@ -54,7 +54,7 @@ from pipeline.player import (
     history, p101_fetch_player_stats, p102_clean_player_stats, p103_player_stats_checks,
     p105_feature_engineering, p105b_player_fe_checks, p105c_column_trim,
     p106_player_profiles, p106b_player_profiles_validation, p106c_split_detector,
-    p107_convert_player_json,
+    p107_convert_player_json, p108_convert_player_search_json,
 )
 from pipeline.stage import GateResult
 from pipeline.team import (
@@ -82,6 +82,7 @@ STAGES = [
     ("player",   "p106c_split_detector",      p106c_split_detector.run),
     ("convert",  "t07_convert_team_json",     t07_convert_team_json.run),
     ("convert",  "p107_convert_player_json",  p107_convert_player_json.run),
+    ("convert",  "p108_convert_player_search_json", p108_convert_player_search_json.run_stage),
 ]
 
 

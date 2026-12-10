@@ -498,3 +498,173 @@ def test_2026_test_files_pass_all_invariants():
     assert (r["teams"], r["t1"], r["t2"], r["no_tier_excluded"]) == (365, 3288, 733, 958)
     # the only ids in both files are the two flagged player_id_collision pairs
     assert r["shared_collision_ids"] == ["AJSMITH_2003-10-15_7e5181", "BRANDONBENJAMIN_2006-10-15_82fd7e"]
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════
+# Spec J: past-season Home files (2016-2026), the all-player search index, pipeline wiring
+# ═════════════════════════════════════════════════════════════════════════════════════
+
+from pipeline import run_pipeline                                      # noqa: E402
+from pipeline.dev import build_home_past_seasons as bhp                 # noqa: E402
+from pipeline.player import p108_convert_player_search_json as p108     # noqa: E402
+
+DATA = REPO / "data"
+SEASONS_ON_DISK = [y for y in range(config.FIRST_SEASON, Y + 1) if (DATA / f"home_teams_{y}.json").exists()]
+
+
+def test_every_season_has_home_files_on_disk():
+    assert SEASONS_ON_DISK == list(range(config.FIRST_SEASON, Y + 1))          # 2016-2027
+    for y in SEASONS_ON_DISK:
+        for name in bhp.season_names(y):
+            assert (DATA / name).exists(), name
+
+
+@pytest.mark.parametrize("year", SEASONS_ON_DISK)
+def test_every_season_passes_the_file_level_invariants(year):
+    cbb, explorer = _sources(year)
+    r = row_invariants.check_home_dir(year, DATA, cbb, explorer)
+    assert r["teams"] == len(_load(cbb))                                     # 347-365 teams
+    assert r["t1"] + r["t2"] + r["no_tier_excluded"] == len(_load(explorer)["rows"])
+    assert row_invariants.check_home_search_file(year, DATA, explorer) == len(_load(explorer)["rows"])
+
+
+# ── the builder: allowlist, current season, --check-only ────────────────────────────
+
+@pytest.mark.parametrize("path", [DATA / "cbb_2016.json", REPO / "player_data" / "layer2_explorer" / "players_2016.json",
+                                  DATA / f"home_teams_{Y}.json", DATA / f"home_player_search_{Y}.json",
+                                  DATA / "index.json", DATA / "home_teams_2015.json", REPO / "home_teams_2016.json"])
+def test_builder_refuses_paths_outside_its_allowlist(path):
+    before = path.read_bytes() if path.exists() else None
+    with pytest.raises(bhp.BuildRefused):
+        bhp.safe_write(path, "{}")
+    assert (path.read_bytes() if path.exists() else None) == before        # untouched
+
+
+def test_builder_refuses_the_current_season():
+    with pytest.raises(SystemExit):
+        bhp.main(["--year", str(Y)])
+    with pytest.raises(bhp.BuildRefused):
+        bhp.build_season(Y)
+
+
+def test_check_only_reports_a_tampered_copy(tmp_path):
+    y = 2021
+    for name in bhp.season_names(y):
+        (tmp_path / name).write_bytes((DATA / name).read_bytes())
+    assert bhp.check_season(y, tmp_path) == []                                 # the copy is current
+    t2 = _load(tmp_path / f"home_players_t2_{y}.json")
+    t2["rows"][0][_col(t2, "ppg")] += 0.1
+    (tmp_path / f"home_players_t2_{y}.json").write_text(json.dumps(t2, separators=(",", ":")))
+    (tmp_path / f"home_player_search_{y}.json").unlink()
+    assert bhp.check_season(y, tmp_path) == [(f"home_players_t2_{y}.json", "differs"),
+                                             (f"home_player_search_{y}.json", "missing")]
+    assert bhp.main(["--year", str(y), "--check-only"]) == 0                  # the repo's files: current
+
+
+# ── decision A: the zone-sum rule (rim + mid <= 2PA + 0.15) ────────────────────────────
+
+def _season(year):
+    cbb, explorer = _sources(year)
+    ex = _load(explorer)
+    rows = [dict(zip(ex["columns"], r)) for r in ex["rows"]]
+    return (_load(DATA / f"home_players_t1_{year}.json"), _load(DATA / f"home_players_t2_{year}.json"),
+            [r for r in rows if r["percentile_tier"] == "Tier 1"], [r for r in rows if r["percentile_tier"] == "Tier 2"])
+
+
+def _push_over(t, srcs, i):
+    """Make row i of file t (and its source row) exceed the zone-sum limit, display pin intact."""
+    v = round((t["rows"][i][_col(t, "two_att_pg")] or 0) + 0.5, 1)
+    t["rows"][i][_col(t, "rim_att_pg")] = v
+    srcs[i]["rim_att_pg"] = v
+
+
+@pytest.mark.parametrize("year", [Y, 2026])
+def test_zone_sum_blocks_per_row_in_the_current_season_and_2026(year):
+    t1, t2, s1, s2 = _season(year)
+    assert year not in row_invariants.HOME_ZONE_SUM_PINNED_FAILURES
+    row_invariants._check_home_made(t1, t2, s1, s2, year)                        # passes as published
+    _push_over(t2, s2, 0)
+    with pytest.raises(HomeFileError, match="rim_att_pg \\+ midrange_att_pg"):
+        row_invariants._check_home_made(t1, t2, s1, s2, year)
+
+
+def test_zone_sum_frozen_season_fails_on_a_changed_count():
+    y = 2016
+    t1, t2, s1, s2 = _season(y)
+    row_invariants._check_home_made(t1, t2, s1, s2, y)                           # 42 = pinned
+    more_t1, more_s1 = copy.deepcopy(t1), copy.deepcopy(s1)
+    i = next(i for i, r in enumerate(more_t1["rows"]) if not row_invariants.home_zone_sum_over(t1["columns"], r))
+    _push_over(more_t1, more_s1, i)                                              # 43
+    with pytest.raises(HomeFileError, match="pinned source data-quality count is 42"):
+        row_invariants._check_home_made(more_t1, t2, more_s1, s2, y)
+    fewer_t1, fewer_s1 = copy.deepcopy(t1), copy.deepcopy(s1)
+    i = next(i for i, r in enumerate(fewer_t1["rows"]) if row_invariants.home_zone_sum_over(t1["columns"], r))
+    for c in ("rim_att_pg", "rim_made_pg"):                                       # 41
+        fewer_t1["rows"][i][_col(fewer_t1, c)] = 0.0
+        fewer_s1[i][c] = 0.0
+    with pytest.raises(HomeFileError, match="41 rows over the zone-sum limit"):
+        row_invariants._check_home_made(fewer_t1, t2, fewer_s1, s2, y)
+
+
+def test_pinned_zone_sum_counts_equal_a_fresh_build_of_the_frozen_sources():
+    for y, want in row_invariants.HOME_ZONE_SUM_PINNED_FAILURES.items():
+        t1, t2 = p107.build_home_players(p107.explorer_records(_load(_sources(y)[1])))
+        assert row_invariants.home_zone_sum_failures(t1, t2) == want, y
+
+
+# ── the search index (p108) ──────────────────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def search(cur):
+    return _load(DATA / f"home_player_search_{Y}.json")
+
+
+def test_search_index_is_every_player_in_order(cur, search):
+    assert search["columns"] == ["player_id", "name", "team", "pos", "tier", "mpg"]
+    ex = cur["explorer"]
+    assert len(search["rows"]) == len(ex["rows"])                              # Tier 1, Tier 2 AND no-tier
+    assert {r[4] for r in search["rows"]} <= {0, 1, 2} and 0 in {r[4] for r in search["rows"]}
+    tiers = [r[4] for r in search["rows"]]
+    assert tiers == sorted(tiers, key=lambda t: {1: 0, 2: 1, 0: 2}[t])
+
+
+def test_search_file_is_not_stale(cur):
+    # staleness guard: the published search file equals a fresh build from the published source
+    assert (DATA / f"home_player_search_{Y}.json").read_text() == \
+        p108.search_text(p108.build_player_search(cur["explorer"]))
+
+
+def _search_bad(search, cur, mutate, match):
+    bad = copy.deepcopy(search)
+    mutate(bad["rows"])
+    with pytest.raises(HomeFileError, match=match):
+        row_invariants.check_home_player_search(bad, cur["explorer"])
+
+
+def test_search_checks_catch_tampering(cur, search):
+    row_invariants.check_home_player_search(search, cur["explorer"])
+    _search_bad(search, cur, lambda rows: rows.pop(), "rows, source has")
+    _search_bad(search, cur, lambda rows: rows.__setitem__(1, list(rows[0])), "duplicate")
+    _search_bad(search, cur, lambda rows: rows[0].__setitem__(1, ""), "empty name")
+    _search_bad(search, cur, lambda rows: rows[0].__setitem__(0, "NOBODY_2000-01-01_000000"), "not in the source")
+    _search_bad(search, cur, lambda rows: rows[0].__setitem__(4, 3), "not 0/1/2")
+    _search_bad(search, cur, lambda rows: rows[-1].__setitem__(4, 1), "does not match percentile_tier")
+    _search_bad(search, cur, lambda rows: rows[0].__setitem__(5, (rows[0][5] or 0) + 0.1), "mpg")
+    _search_bad(search, cur, lambda rows: rows.__setitem__(slice(0, 2), [rows[1], rows[0]]), "sorted")
+    bad = copy.deepcopy(search)
+    bad["columns"][4] = "percentile_tier"
+    with pytest.raises(HomeFileError, match="columns"):
+        row_invariants.check_home_player_search(bad, cur["explorer"])
+
+
+# ── pipeline wiring ──────────────────────────────────────────────────────────────────
+
+def test_p108_runs_right_after_p107_in_every_refresh():
+    names = [name for _, name, _ in run_pipeline.STAGES]
+    assert names.index("p108_convert_player_search_json") == names.index("p107_convert_player_json") + 1
+    stage = dict((name, fn) for _, name, fn in run_pipeline.STAGES)["p108_convert_player_search_json"]
+    assert stage is p108.run_stage
+
+
+def test_p108_stage_skips_a_frozen_season_without_writing():
+    assert p108.run_stage(2018, paths=None) is None                          # paths never touched

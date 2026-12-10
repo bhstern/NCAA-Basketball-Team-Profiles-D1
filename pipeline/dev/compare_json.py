@@ -46,7 +46,13 @@ CURRENT_ONLY = {
     "home_teams_{Y}.json": ("data", "home_teams_{Y}.json"),
     "home_players_t1_{Y}.json": ("data", "home_players_t1_{Y}.json"),
     "home_players_t2_{Y}.json": ("data", "home_players_t2_{Y}.json"),
+    "home_player_search_{Y}.json": ("data", "home_player_search_{Y}.json"),   # p108
 }
+# The same Home files for the FROZEN seasons are not produced by the pipeline (its sandbox never
+# has them): pipeline.dev.build_home_past_seasons writes them in the repo from the frozen
+# sources. They are reported apart (present in the repo / expected), not compared with the
+# sandbox and not part of the result; `build_home_past_seasons --all --check-only` is their check.
+FROZEN_HOME = CURRENT_ONLY
 
 
 def _same_leaf(a, b):
@@ -140,6 +146,12 @@ def main():
     for label, parts in CURRENT_ONLY.items():
         rel = Path(*[p.replace("{Y}", str(y)) for p in parts])
         print(f"  {label.replace('{Y}', str(y)):<36}{compare_file(rebuilt / rel, repo / rel):>8}")
+
+    print("\n  frozen-season Home files (repo only, built by pipeline.dev.build_home_past_seasons;"
+          "\n  informational, not part of the result; their check: build_home_past_seasons --all --check-only)")
+    for label, parts in FROZEN_HOME.items():
+        present = sum(repo.joinpath(*[p.replace("{Y}", str(fy)) for p in parts]).exists() for fy in years)
+        print(f"  {label:<36}{present:>4} / {len(years)} present")
 
     got_dir, want_dir = rebuilt.joinpath(*PROFILES), repo.joinpath(*PROFILES)
     got = {p.name for p in got_dir.glob("*.json")} if got_dir.exists() else set()
