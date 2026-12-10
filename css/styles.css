@@ -1072,3 +1072,10 @@ select:focus{border-color:var(--accent);}
 @media(max-width:768px){
   #tab-home > .explorer-filters .explorer-filter-group select{min-width:0;max-width:100%;}
 }
+
+/* ── HOME (Spec L) — side by side, row #k of Teams beside row #k of Players (with homeAlign) ── */
+@media(min-width:769px){
+  #tab-home .home-panels tbody tr{height:44px;}          /* one row height in both panels (tallest content is 44px) */
+  #tab-home .home-id>.pf-link,#tab-home .home-id>span{white-space:nowrap;}   /* a long name never adds a line */
+}
+#home-player-note .explorer-sort-hint{margin-top:8px;}

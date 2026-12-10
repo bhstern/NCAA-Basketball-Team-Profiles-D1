@@ -394,6 +394,23 @@ function homeRenderTeams(){
     onShow: n => { HOME.team.n = n; homeRenderTeams(); syncURL('replace'); },
   });
   document.getElementById('home-team-group').value = g.name;
+  homeAlign();
+}
+
+// Side by side (above 768px) row #k of Teams sits beside row #k of Players: both tables start at the
+// same y and their header rows share one height (rows have one fixed height, styles.css). Measured
+// after every render of either panel, on resize and once the fonts are in. Below 768px: nothing.
+function homeAlign(){
+  const ct = document.getElementById('home-teams'), cp = document.getElementById('home-player-table');
+  const ft = ct.querySelector('.home-fade'), fp = cp.querySelector('.home-fade');
+  ct.style.paddingTop = cp.style.paddingTop = '';    // padding, not margin: a margin collapses into the filter row's
+  [ft, fp].forEach(f => { if (f) f.querySelector('thead tr').style.height = ''; });
+  if (HOME_MQ.matches || !ft || !fp || !document.getElementById('tab-home').classList.contains('active')) return;
+  const ht = ft.querySelector('thead tr'), hp = fp.querySelector('thead tr');
+  const h = Math.max(ht.getBoundingClientRect().height, hp.getBoundingClientRect().height);
+  ht.style.height = hp.style.height = h + 'px';
+  const d = fp.getBoundingClientRect().top - ft.getBoundingClientRect().top;
+  if (d > 0) ct.style.paddingTop = d + 'px'; else if (d < 0) cp.style.paddingTop = -d + 'px';
 }
 
 
@@ -422,13 +439,12 @@ const PC = {
   a3:pMA('three_att_pg', 'three_made_pg', '3P M/A'), fg3:pc('three_fg_pct'),
   a2:pMA('two_att_pg', 'two_made_pg', '2P M/A'), fg2:pc('two_fg_pct'),
   aft:pMA('ft_att_pg', 'ft_made_pg', 'FT M/A'), ftp:pc('ft_pct'),
-  r3:pc('three_rate', {style:true}), rrim:pc('rim_rate', {style:true}), rmid:pc('midrange_rate', {style:true}),
-  p100:pc('three_p_per_100', {style:true}), ftr:pc('ft_rate'),       // FT Rate: quality (higher = better)
+  r3:pc('three_rate', {style:true}), rrim:pc('rim_rate', {style:true}), rmid:pc('midrange_rate', {style:true, label:'Mid Rate'}),
+  ftr:pc('ft_rate'),       // FT Rate: quality (higher = better)
   // FGA/G: the stored fga_pg, a volume stat: neutral (no tint, no percentile), no floor
   fga:pc('fga_pg', {label:'FGA/G', noPct:true, fmt:v => fmtNumE(v, 1), tipText:'Field-goal attempts per game.'}),
-  // Shot Zones: stored made/attempted per game (Explorer fmtMAE) + zone FG% (Explorer format)
-  arim:pMA('rim_att_pg', 'rim_made_pg', 'Rim M/A'), fgrim:pc('rim_fg_pct', {label:'Rim FG%'}),
-  amid:pMA('midrange_att_pg', 'midrange_made_pg', 'Mid M/A'), fgmid:pc('midrange_fg_pct', {label:'Mid FG%'}),
+  // zone FG% (Explorer format); floors on the stored zone attempts per game (HOME_FLOORS)
+  fgrim:pc('rim_fg_pct', {label:'Rim FG%'}), fgmid:pc('midrange_fg_pct', {label:'Mid FG%'}),
   ast:pc('astpg'), ato:pc('ast_tov_ratio'), astp:pc('ast_pct'), tov:pc('tov_pct', {asc:true}),
   reb:pc('rebpg'), orp:pc('or_pct'), drp:pc('dr_pct'), r40:pc('reb_per_40'),
   stl:pc('stlpg'), blk:pc('blkpg'), stlp:pc('stl_pct'), blkp:pc('blk_pct'), stk:pc('stocks_per_40'),
@@ -436,14 +452,15 @@ const PC = {
 const HOME_PLAYER_GROUPS = [
   {name:'Impact', cols:[PC.bpm, PC.obpm, PC.dbpm, PC.ortg, PC.drtg, PC.usg]},
   {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg]},
-  {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.aft, PC.ftp]},
-  {name:'Shot Profile', sort:'three_rate', cols:[PC.fga, PC.r3, PC.rrim, PC.rmid, PC.p100, PC.ftr]},
-  {name:'Shot Zones', sort:'rim_att_pg', cols:[PC.arim, PC.fgrim, PC.amid, PC.fgmid, PC.a3, PC.fg3]},
-  {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.usg, PC.tov]},
+  {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.ftr, PC.aft, PC.ftp]},
+  // Shot Profile (Spec L): one group for volume, where the shots come from and how they go in
+  {name:'Shot Profile', sort:'fga_pg', cols:[PC.fga, PC.rrim, PC.fgrim, PC.rmid, PC.fgmid, PC.r3, PC.fg3]},
+  {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.tov, PC.usg]},
   {name:'Rebounding', cols:[PC.reb, PC.orp, PC.drp, PC.r40]},
   {name:'Defense', cols:[PC.dbpm, PC.drtg, PC.stl, PC.blk, PC.stlp, PC.blkp, PC.stk]},
 ];
-const homePlayerGroup = name => HOME_PLAYER_GROUPS.find(g => g.name === name) || HOME_PLAYER_GROUPS[0];
+const HOME_PLAYER_GROUP_ALIASES = {'Shot Zones':'Shot Profile'};   // retired group names in old URLs
+const homePlayerGroup = name => HOME_PLAYER_GROUPS.find(g => g.name === (HOME_PLAYER_GROUP_ALIASES[name] || name)) || HOME_PLAYER_GROUPS[0];
 // Volume floors: applied only while sorting by that column. Attempts are stored at 1 decimal,
 // so the FGA sum gets a tiny epsilon (1.9 + 2.1 must count as 4.0).
 const HOME_FGA = r => (r.two_att_pg || 0) + (r.three_att_pg || 0);
@@ -463,7 +480,7 @@ const HOME_FLOORS = {
   midrange_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
   ft_rate:{min:3.0, att:HOME_FGA_STORED, cap:'Min. 3.0 FGA/G', what:'field-goal', unit:'FGA'},
   rim_fg_pct:{min:2.0, att:r => r.rim_att_pg || 0, cap:'Min. 2.0 rim FGA/G', what:'rim', unit:'rim FGA', pct:true},
-  midrange_fg_pct:{min:1.5, att:r => r.midrange_att_pg || 0, cap:'Min. 1.5 mid FGA/G', what:'mid-range', unit:'mid FGA', pct:true},
+  midrange_fg_pct:{min:2.0, att:r => r.midrange_att_pg || 0, cap:'Min. 2.0 mid FGA/G', what:'mid-range', unit:'mid FGA', pct:true},
 };
 // Lower bound of the FADED band (ranked, shown faded); below it the value is gray and unranked.
 const HOME_DISPLAY_FLOORS = {three_fg_pct:1.0, two_fg_pct:2.0, ft_pct:1.0, efg:2.0, ts:2.0,
@@ -565,6 +582,7 @@ function homeRenderPlayers(){
     onShow: n => { HOME.player.n = n; homeRenderPlayers(); syncURL('replace'); },
   });
   el.dataset.year = String(HOME.year);
+  homeAlign();
 }
 function homePlayerSort(key){
   const g = homePlayerGroup(HOME.player.group), col = g.cols.find(c => c.key === key);
@@ -829,7 +847,8 @@ function homeWire(){
     + `<span class="info-icon" onclick="toggleTip(event,this)">i<span class="tooltip">${HOME_TIER_TIP}</span></span></span>`
     + `<div id="home-tier" class="view-toggle" style="margin-bottom:0">`
     + HOME_TIERS.map(([k, l]) => `<button class="view-btn" data-tier="${k}" onclick="homeSetTier('${k}')">${l}</button>`).join('') + `</div></div>`
-    + `</div><div id="home-player-note"></div><div id="home-player-table"></div>`;
+    // the early-season note sits UNDER the table, like the Teams panel's: it never shifts the table
+    + `</div><div id="home-player-table"></div><div id="home-player-note"></div>`;
   const vt = document.createElement('div');
   vt.id = 'home-view-toggle'; vt.className = 'view-toggle home-view-toggle';
   vt.innerHTML = [['teams', 'Teams'], ['players', 'Players']].map(([k, l]) =>
@@ -837,6 +856,9 @@ function homeWire(){
   const panels = document.querySelector('#tab-home .home-panels');
   panels.parentNode.insertBefore(vt, panels);
   HOME_MQ.addEventListener('change', () => { if (HOME.rendered) homeRender(); });
+  let alignFrame = 0;                          // header rows may wrap differently at a new width
+  window.addEventListener('resize', () => { cancelAnimationFrame(alignFrame); alignFrame = requestAnimationFrame(homeAlign); });
+  if (document.fonts) document.fonts.ready.then(() => homeAlign());
   const inp = document.getElementById('home-search'), menu = document.getElementById('home-search-menu');
   inp.addEventListener('input', homeSearchInput);
   inp.addEventListener('keydown', e => {
@@ -874,7 +896,7 @@ function initHome(){
     HOME.loading = homeLoad(year)
       .catch(e => { document.getElementById('home-teams').innerHTML = `<div class="empty-state">Could not load the team data.</div>`; console.error(e); });
   }
-  if (!ROUTE.restoring) HOME.loading.then(() => { if (!HOME.rendered) homeRender(); });
+  if (!ROUTE.restoring) HOME.loading.then(() => { if (!HOME.rendered) homeRender(); else requestAnimationFrame(homeAlign); });
   return HOME.loading;
 }
 function goHome(){ switchTab('home', document.querySelector('.nav-tab[data-tab="home"]')); window.scrollTo(0, 0); }
