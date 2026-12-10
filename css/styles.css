@@ -1064,3 +1064,11 @@ select:focus{border-color:var(--accent);}
 @media(max-width:768px){
   .home-searches{margin-left:0;width:100%;}
 }
+
+/* ── HOME (Spec K) — Season selector, one-line notice, all-player search ── */
+.home-notice{margin:-4px 0 12px;padding:6px 10px;border-left:3px solid var(--accent);background:var(--surface2);border-radius:4px;font-size:12px;line-height:1.4;color:var(--text2);}
+.home-ps-unranked .home-ps-name{color:var(--text3);}       /* not in the Home tables: muted */
+.home-ps-tag{color:var(--text3);font-style:italic;}
+@media(max-width:768px){
+  #tab-home > .explorer-filters .explorer-filter-group select{min-width:0;max-width:100%;}
+}

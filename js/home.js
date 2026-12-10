@@ -4,9 +4,10 @@
 // so higher = better for lower-is-better stats), and the player panel's home_players_t1_{Y}.json
 // (fetched when the player panel first renders) + home_players_t2_{Y}.json (fetched only when the
 // tier is Tier 1+2). Never cbb_*.json or the explorer players_*.json.
-// Current season Y = newestSeason() (data/index.json, core.js). Test hook (local dev only):
-// ?h_year=2026 reads the git-ignored _test_data/home_*_2026.json; anything that fails to load
-// falls back silently to Y.
+// Season Y: ?h_year (every season in data/index.json, 2016 on; each has its Home files), default
+// the newest season = newestSeason() (core.js), which is never written to the URL. An h_year that is
+// not a season, or a season whose file fails to load, shows a visible notice and the newest season.
+// Each season's files are fetched once and cached per season (switching back never refetches).
 // Router plug-ins (nav.js): homeRouteParams(p) state -> URL, initHome() lazy init from
 // switchTab, homeApplyRoute(params) URL -> state after switchTab (shot-chart pattern).
 
@@ -22,12 +23,14 @@ const HOME_SCOPES = [['all','All'],['power','Power'],['mid','Mid-Major']];
 
 // One filter-state object, shared by the team panel now and the player panel next.
 const HOME = {
-  year:null,            // season on screen
-  testYear:null,        // ?h_year (kept in the URL only while its test data is on screen)
-  teams:null,           // team records (rebuilt from the columnar file)
-  loading:null,         // in-flight load promise
+  year:null,            // season on screen (?h_year; the newest season has no param)
+  teams:null,           // team records of the season on screen (rebuilt from the columnar file)
+  cache:{},             // year -> {teams} once loaded, {pending} while loading
+  pcache:{},            // year -> player-file cache of a season not on screen (see homePlayersYear)
+  loading:null,         // in-flight first load promise
+  loadToken:0,          // the latest season switch / route restore wins
+  notice:'',            // one-line plain-language notice above the key (bad season, conference reset)
   wired:false,
-  failedYears:new Set(),  // h_year test years that did not load (not retried)
   aliases:{},           // validated HOME_ALIASES
   filter:{scope:'all', conf:''},
   team:{group:'Overall', sort:null, n:HOME_PAGE},
@@ -241,28 +244,73 @@ function homeRecords(payload){
   const cols = payload.columns;
   return payload.rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 }
-const homeLocal = () => isLocalDev() || location.hostname === '';   // h_year test hook: local dev only
 async function homeFetch(url){
   const r = await fetch(url);
   if (!r.ok) throw new Error(url + ' ' + r.status);
   return r.json();
 }
-// Load the season to show: the h_year test data if asked for (local dev only), else the current
-// season. A test year that fails to load falls back silently to the current season.
-async function homeLoad(testYear){
-  const cur = newestSeason();
-  const want = testYear && testYear !== cur && homeLocal() && !HOME.failedYears.has(testYear) ? testYear : null;
-  if (HOME.teams && HOME.year === (want || cur)) { HOME.testYear = want; return; }
-  let payload = null, year = cur;
-  if (want) {
-    try { payload = await homeFetch(`_test_data/home_teams_${want}.json`); year = want; }
-    catch (e) { payload = null; HOME.failedYears.add(want); }
+// ?h_year -> {year, bad}: no param = the newest season; anything that is not a season = bad.
+function homeYearParam(params){
+  const raw = params.get('h_year');
+  if (raw === null) return {year: newestSeason(), bad: false};
+  const y = /^\d{4}$/.test(raw.trim()) ? parseInt(raw, 10) : NaN;
+  return indexYears().includes(y) ? {year: y, bad: false} : {year: newestSeason(), bad: true};
+}
+const homeUnavailable = () => `That season isn't available. Showing ${yLabel(newestSeason())}.`;
+function homeTeamsFile(year){              // one fetch per season, then cached
+  const c = HOME.cache[year];
+  if (c && c.teams) return Promise.resolve(c.teams);
+  if (c && c.pending) return c.pending;
+  const pending = homeFetch(`data/home_teams_${year}.json`)
+    .then(p => (HOME.cache[year] = {teams: homeRecords(p)}).teams)
+    .catch(e => { delete HOME.cache[year]; throw e; });     // a later visit may try again
+  HOME.cache[year] = {pending};
+  return pending;
+}
+// Put `year` on screen. If its file fails: the notice, then the newest season (never silently).
+async function homeLoad(year){
+  let teams;
+  try { teams = await homeTeamsFile(year); }
+  catch (e) {
+    const cur = newestSeason();
+    if (year === cur) throw e;
+    HOME.notice = homeUnavailable();
+    year = cur;
+    teams = await homeTeamsFile(cur);
   }
-  if (!payload) payload = await homeFetch(`data/home_teams_${cur}.json`);
-  HOME.teams = homeRecords(payload);
+  HOME.teams = teams;
   HOME.year = year;
-  HOME.testYear = year !== cur ? year : null;
   homeValidateAliases();
+}
+// After a season change: a conference the new season does not have goes back to All, with a notice.
+function homeCheckConf(){
+  const c = HOME.filter.conf;
+  if (!c || HOME.teams.some(t => t.conference === c)) return;
+  HOME.filter.conf = '';
+  HOME.notice = (HOME.notice ? HOME.notice + ' ' : '') + `${c} isn't in the ${yLabel(HOME.year)} season, so Conference is back to All.`;
+}
+function homeShowLoading(year){            // the panels' loading state while a season's file is fetched
+  if (HOME.cache[year] && HOME.cache[year].teams) return;
+  document.getElementById('home-teams').innerHTML = `<div class="empty-state">Loading teams…</div>`;
+}
+// The Season selector: a navigation (pushState), so Back / Forward walk the seasons.
+async function homeSetYear(v){
+  const y = parseInt(v, 10);
+  if (y === HOME.year || !indexYears().includes(y)) return;
+  const tok = ++HOME.loadToken;
+  HOME.notice = '';
+  homeShowLoading(y);
+  try { await homeLoad(y); }
+  catch (e) {
+    if (tok !== HOME.loadToken) return;
+    HOME.notice = `Could not load the ${yLabel(y)} season. Showing ${yLabel(HOME.year)}.`;
+    homeRender(); console.error(e); return;
+  }
+  if (tok !== HOME.loadToken) return;
+  HOME.team.n = HOME_PAGE; HOME.player.n = HOME_PAGE;
+  homeCheckConf();
+  homePlayerSearchReset();
+  homeRender(); syncURL('push');
 }
 function homeValidateAliases(){
   const names = new Set(HOME.teams.map(t => t.team_name));
@@ -297,7 +345,7 @@ function homeSetScope(scope){
   homeRender(); syncURL('replace');
 }
 function homeSetConf(conf){
-  HOME.filter.conf = conf; HOME.team.n = HOME_PAGE;
+  HOME.filter.conf = conf; HOME.notice = ''; HOME.team.n = HOME_PAGE;
   homeRender(); syncURL('replace');
 }
 
@@ -440,18 +488,19 @@ const HOME_TIER_TIP = 'Tier 1 = 10+ games and 10+ MPG. Tier 1+2 also includes pl
 // Season default: Tier 1 once percentiles are active, else Tier 1+2. An explicit choice (hp_tier) wins.
 function homeTier(){ return HOME.player.tier || (pctActive(HOME.year) ? '1' : '12'); }
 
-function homePlayersYear(){             // player caches belong to the season on screen
-  const P = HOME.players;
-  if (P.year !== HOME.year) Object.assign(P, {year:HOME.year, t1:null, t2:null, pending:{}, failed:false});
+function homePlayersYear(){             // HOME.players = the player-file cache of the season on screen
+  if (HOME.players.year === HOME.year) return;
+  if (HOME.players.year !== null) HOME.pcache[HOME.players.year] = HOME.players;   // kept: no refetch
+  HOME.players = HOME.pcache[HOME.year] || {year:HOME.year, t1:null, t2:null, pending:{}, token:0, failed:false};
+  HOME.players.failed = false;                 // a season that failed earlier may try again
 }
 function homeLoadPlayers(keys){
   homePlayersYear();
   const P = HOME.players;
-  const base = HOME.testYear ? '_test_data/' : 'data/';
   return Promise.all(keys.map(k => {
     if (P[k]) return null;
-    if (!P.pending[k]) P.pending[k] = homeFetch(`${base}home_players_${k}_${HOME.year}.json`)
-      .then(p => { if (P.year === HOME.year) P[k] = homeRecords(p); })
+    if (!P.pending[k]) P.pending[k] = homeFetch(`data/home_players_${k}_${P.year}.json`)
+      .then(p => { P[k] = homeRecords(p); })     // P is that season's own cache
       .finally(() => { delete P.pending[k]; });
     return P.pending[k];
   }));
@@ -475,13 +524,14 @@ function homePlayerControls(){
         : 'Early season: player percentiles and tints are off until more players qualify.'}</div>`;
 }
 function homeRenderPlayers(){
-  const P = HOME.players, el = document.getElementById('home-player-table');
   homePlayersYear();
+  const P = HOME.players, el = document.getElementById('home-player-table');
   homePlayerControls();
   const tier = homeTier(), need = tier === '12' ? ['t1', 't2'] : ['t1'];
   if (need.some(k => !P[k])) {
     if (P.failed) { el.innerHTML = `<div class="empty-state">Could not load the player data.</div>`; return; }
-    if (!el.querySelector('table')) el.innerHTML = `<div class="empty-state">Loading players…</div>`;
+    // another season's table is never left on screen under this season's header
+    if (!el.querySelector('table') || el.dataset.year !== String(HOME.year)) el.innerHTML = `<div class="empty-state">Loading players…</div>`;
     const tok = ++P.token;
     homeLoadPlayers(need)
       .then(() => { if (tok === P.token && cTab === 'home') homeRenderPlayers(); })
@@ -514,6 +564,7 @@ function homeRenderPlayers(){
     onSort: homePlayerSort,
     onShow: n => { HOME.player.n = n; homeRenderPlayers(); syncURL('replace'); },
   });
+  el.dataset.year = String(HOME.year);
 }
 function homePlayerSort(key){
   const g = homePlayerGroup(HOME.player.group), col = g.cols.find(c => c.key === key);
@@ -584,21 +635,24 @@ function homeLiveFacts(){
   const where = HOME.filter.conf ? ` in ${HOME.filter.conf}`
     : ({power:' among Power teams', mid:' among Mid-Major teams'}[HOME.filter.scope] || '');
   const facts = [];
+  const live = HOME.year === newestSeason();           // past seasons are final: past tense
   const a = homeLeader(rows, HC.adj_em), o = homeLeader(rows, HC.adj_oe), d = homeLeader(rows, HC.adj_de);
-  if (a) facts.push(`${link(a)}${a.full_season_record ? ` (${a.full_season_record})` : ''} leads in Adj EM (${HC.adj_em.fmt(a.adj_em)})`);
+  if (a) facts.push(`${link(a)}${a.full_season_record ? ` (${a.full_season_record})` : ''} ${live ? 'leads' : 'led'} in Adj EM (${HC.adj_em.fmt(a.adj_em)})`);
   if (o) facts.push(`best offense: ${link(o)} (${HC.adj_oe.fmt(o.adj_oe)})`);
   if (d) facts.push(`best defense: ${link(d)} (${HC.adj_de.fmt(d.adj_de)})`);
   const unbeaten = rows.filter(r => { const w = hRecord(r); return w && w[0] > 0 && w[1] === 0; }).length;
-  if (unbeaten > 0) facts.push(`${unbeaten} unbeaten`);
+  if (unbeaten > 0) facts.push(live ? `${unbeaten} unbeaten` : `${unbeaten} finished unbeaten`);
   // Top player: the Players panel's DEFAULT tier for the season (Tier 1 once percentiles are active,
   // else Tier 1+2), never the user's tier toggle. Omitted until the file(s) it needs are here.
+  homePlayersYear();
   const P = HOME.players, ready = P.year === HOME.year;
   const defTier = pctActive(HOME.year) ? '1' : '12';
   const pool = !ready || !P.t1 ? null : defTier === '12' ? (P.t2 ? P.t1.concat(P.t2) : null) : P.t1;
   const p = pool ? lbSort(homeScoped(pool).filter(r => r.bpm !== null && r.bpm !== undefined), [PC.bpm],
                           {key:'bpm', dir:'desc'}, {key:'bpm', dir:'desc'})[0] : null;
   if (p) facts.push(`top player by BPM: <span class="pf-link" onclick="openPlayerProfile('${jsq(p.player_id)}')">${p.name}</span> (${p.team}, ${fmtSignE(p.bpm, 1)})`);
-  return {html: facts.length ? `Right now${where}: ` + facts.join(' \u00b7 ') : '', a, o, d, unbeaten, p};
+  const lead = live ? `Right now${where}: ` : `Final, ${yLabel(HOME.year)}${where}: `;
+  return {html: facts.length ? lead + facts.join(' \u00b7 ') : '', a, o, d, unbeaten, p};
 }
 function homeRenderLive(){
   const el = document.querySelector('#home-intro .home-live');
@@ -638,54 +692,58 @@ function homeSearchPick(name){
   homeOpenTeam(name);
 }
 
-// ── player search (Home player rows: Tier 1 + Tier 2 of the season on screen) ───────────
-// The site's other player searches read the full Explorer year file (Shot Charts, ~3.7-5.4 MB gz)
-// or filter the Explorer table; Home searches the rows it already loads. If they are not loaded yet
-// (e.g. the mobile Teams view), the first focus fetches them with the panel's own loader.
+// ── player search: data/home_player_search_{Y}.json (pipeline p108), EVERY player of the season on
+// screen, in file order Tier 1, Tier 2, then no-tier (each by minutes per game). No-tier players have
+// no row in the Home tables: they are shown muted, labelled "Not ranked". The file is fetched on the
+// first focus of the box (never at page load), once per season, and cached per season.
 const homeFold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/[.'’]/g, '').replace(/\s+/g, ' ').trim();
-const HOME_PS = {active:-1, matches:[], loadYear:null, failedYear:null};
-function homePlayerPool(){
-  const P = HOME.players;
-  return P.year === HOME.year && P.t1 && P.t2 ? P.t1.concat(P.t2) : null;
+const HOME_PS = {active:-1, matches:[], files:{}};      // files[year] = {rows} | {pending} | {failed}
+function homePlayerSearchLoad(){           // first focus (or first keystroke) for the season on screen
+  const y = HOME.year, f = HOME_PS.files[y];
+  if (f && !f.failed) return;
+  HOME_PS.files[y] = {pending:true};
+  homeFetch(`data/home_player_search_${y}.json`)
+    .then(p => { HOME_PS.files[y] = {rows: homeRecords(p).map(r => Object.assign(r, {fold: homeFold(r.name)}))}; })
+    .catch(e => { HOME_PS.files[y] = {failed:true}; console.error(e); })
+    .finally(() => { if (y === HOME.year && document.activeElement && document.activeElement.id === 'home-psearch') homePlayerSearchInput(); });
 }
-function homePlayerSearchLoad(){           // once per season on screen (first focus or first keystroke)
-  if (homePlayerPool() || HOME_PS.loadYear === HOME.year) return;
-  const y = HOME_PS.loadYear = HOME.year;
-  homeLoadPlayers(['t1', 't2'])
-    .then(() => { homeRenderLive(); })
-    .catch(e => { HOME_PS.failedYear = y; console.error(e); })
-    .finally(() => { if (document.activeElement && document.activeElement.id === 'home-psearch') homePlayerSearchInput(); });
+function homePlayerSearchReset(){          // season changed: the open list belonged to the old season
+  HOME_PS.matches = []; HOME_PS.active = -1;
+  const menu = document.getElementById('home-psearch-menu');
+  if (menu) menu.style.display = 'none';
 }
+// Match quality first (name start, word start, inside), then the file's order.
 function homePlayerSearchMatches(q){
   q = homeFold(q);
-  const pool = homePlayerPool();
-  if (!q || !pool) return [];
+  const f = HOME_PS.files[HOME.year];
+  if (!q || !f || !f.rows) return [];
   const scored = [];
-  pool.forEach(r => {
-    const n = homeFold(r.name);
-    const at = n.indexOf(q);
+  f.rows.forEach((r, i) => {
+    const n = r.fold, at = n.indexOf(q);
     if (at < 0) return;
     const rank = at === 0 ? 0 : (n[at - 1] === ' ' || n[at - 1] === '-') ? 1 : 2;   // start, word start, inside
-    scored.push([rank, r.percentile_tier === 'Tier 1' ? 0 : 1, -(r.minutes_per_game || 0), r]);
+    scored.push([rank, i, r]);
   });
-  scored.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3].name.localeCompare(b[3].name));
-  return scored.slice(0, 8).map(x => x[3]);
+  scored.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return scored.slice(0, 8).map(x => x[2]);
 }
 function homePlayerSearchInput(){
   const inp = document.getElementById('home-psearch'), menu = document.getElementById('home-psearch-menu');
   if (!inp.value.trim()) { menu.style.display = 'none'; return; }
-  if (!homePlayerPool()) {
-    const failed = HOME_PS.failedYear === HOME.year;
-    if (!failed) homePlayerSearchLoad();
+  const f = HOME_PS.files[HOME.year];
+  if (!f || !f.rows) {
+    const failed = !!(f && f.failed);
+    if (!f) homePlayerSearchLoad();
     menu.innerHTML = `<div class="mf-check-item home-ps-note">${failed ? 'Could not load the players.' : 'Loading...'}</div>`;
     menu.style.display = 'block'; return;
   }
   HOME_PS.matches = homePlayerSearchMatches(inp.value);
   HOME_PS.active = HOME_PS.matches.length ? 0 : -1;
   menu.innerHTML = HOME_PS.matches.length ? HOME_PS.matches.map((r, i) =>
-      `<div class="mf-check-item home-ps-item${i === HOME_PS.active ? ' home-ps-active' : ''}" data-i="${i}">`
-      + `<span class="home-ps-name">${r.name}</span><span class="home-sub">${r.team}${r.position ? ' \u00b7 ' + r.position : ''}</span></div>`).join('')
+      `<div class="mf-check-item home-ps-item${r.tier === 0 ? ' home-ps-unranked' : ''}${i === HOME_PS.active ? ' home-ps-active' : ''}" data-i="${i}">`
+      + `<span class="home-ps-name">${r.name}</span><span class="home-sub">${r.team}${r.pos ? ' \u00b7 ' + r.pos : ''}`
+      + `${r.tier === 0 ? '<span class="home-ps-tag"> \u00b7 Not ranked</span>' : ''}</span></div>`).join('')
     : `<div class="mf-check-item home-ps-note">No players match.</div>`;
   menu.style.display = 'block';
 }
@@ -746,6 +804,15 @@ function homeWire(){
   key.id = 'home-key'; key.className = 'home-key-row'; key.innerHTML = homeKeyHtml();
   const bar = document.querySelector('#tab-home > .explorer-filters');
   bar.parentNode.insertBefore(key, bar.nextSibling);
+  const yg = document.createElement('div');          // Season: first in the Level / Conference row
+  yg.className = 'explorer-filter-group';
+  const newest = newestSeason();
+  yg.innerHTML = `<span class="selector-label">Season</span><select id="home-year" aria-label="Season" onchange="homeSetYear(this.value)">`
+    + indexYears().map(y => `<option value="${y}">${yLabel(y)}${y === newest ? ' (current)' : ''}</option>`).join('') + `</select>`;
+  bar.insertBefore(yg, bar.firstChild);
+  const note = document.createElement('div');
+  note.id = 'home-notice'; note.className = 'home-notice'; note.setAttribute('role', 'status'); note.style.display = 'none';
+  bar.parentNode.insertBefore(note, key);
   document.getElementById('home-scope').innerHTML = HOME_SCOPES.map(([k, l]) =>
     `<button class="view-btn" data-scope="${k}" onclick="homeSetScope('${k}')">${l}</button>`).join('');
   document.getElementById('home-team-group').innerHTML =
@@ -786,6 +853,9 @@ function homeRender(){
   if (!HOME.teams) return;
   HOME.rendered = true;
   homeRenderStrip(); homeRenderFilters();
+  document.getElementById('home-year').value = String(HOME.year);
+  const note = document.getElementById('home-notice');
+  note.textContent = HOME.notice; note.style.display = HOME.notice ? '' : 'none';
   const mob = HOME_MQ.matches;
   document.querySelectorAll('#home-view-toggle .view-btn').forEach(b => b.classList.toggle('active', b.dataset.view === HOME.view));
   document.getElementById('home-teams').closest('section').classList.toggle('home-panel-off', mob && HOME.view !== 'teams');
@@ -793,17 +863,15 @@ function homeRender(){
   if (!mob || HOME.view === 'teams') homeRenderTeams();
   if (!mob || HOME.view === 'players') homeRenderPlayers();
 }
-function homeYearParam(params){
-  const y = parseInt(params.get('h_year'));
-  return isNaN(y) ? null : y;
-}
 // switchTab('home') -> lazy init. On the first load the URL's h_year decides the season.
 // Renders only when NOT called by the router: during a route restore, homeApplyRoute renders once
 // after applying the URL (rendering here as well built every table twice on a first load).
 function initHome(){
   homeWire();
   if (!HOME.loading) {
-    HOME.loading = homeLoad(homeYearParam(new URLSearchParams(location.search)))
+    const {year, bad} = homeYearParam(new URLSearchParams(location.search));
+    if (bad) HOME.notice = homeUnavailable();
+    HOME.loading = homeLoad(year)
       .catch(e => { document.getElementById('home-teams').innerHTML = `<div class="empty-state">Could not load the team data.</div>`; console.error(e); });
   }
   if (!ROUTE.restoring) HOME.loading.then(() => { if (!HOME.rendered) homeRender(); });
@@ -813,6 +881,7 @@ function goHome(){ switchTab('home', document.querySelector('.nav-tab[data-tab="
 
 // URL -> state (after switchTab). Missing params mean defaults, so Back restores exactly.
 async function homeApplyRoute(params){
+  const tok = ++HOME.loadToken;
   await initHome();
   const scope = params.get('h_scope');
   HOME.filter.scope = ['power', 'mid'].includes(scope) ? scope : 'all';
@@ -832,7 +901,12 @@ async function homeApplyRoute(params){
   HOME.player.tier = ['1', '12'].includes(params.get('hp_tier')) ? params.get('hp_tier') : null;
   HOME.player.pos = HOME_POS.some(([k]) => k === params.get('hp_pos')) ? params.get('hp_pos') : 'all';
   HOME.view = params.get('h_view') === 'players' ? 'players' : 'teams';
-  try { await homeLoad(homeYearParam(params)); } catch (e) { console.error(e); }
+  const {year, bad} = homeYearParam(params);
+  HOME.notice = bad ? homeUnavailable() : '';
+  if (year !== HOME.year) { homeShowLoading(year); homePlayerSearchReset(); }
+  try { await homeLoad(year); } catch (e) { console.error(e); }
+  if (tok !== HOME.loadToken) return;               // a newer season switch / restore won
+  homeCheckConf();
   homeRender();
 }
 // state -> URL (defaults omitted).
@@ -850,5 +924,5 @@ function homeRouteParams(p){
   if (HOME.player.tier) p.set('hp_tier', HOME.player.tier);
   if (HOME.player.pos !== 'all') p.set('hp_pos', HOME.player.pos);
   if (HOME.view !== 'teams') p.set('h_view', HOME.view);
-  if (HOME.testYear) p.set('h_year', String(HOME.testYear));
+  if (HOME.year && HOME.year !== newestSeason()) p.set('h_year', String(HOME.year));   // newest: no param
 }
