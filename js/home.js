@@ -162,6 +162,8 @@ function lbSort(rows, cols, sort, tie){
     return tie ? ((a[tie.key] ?? -Infinity) - (b[tie.key] ?? -Infinity)) * tsg : 0;
   });
 }
+// Home tables only: an exactly-100% value reads "100%", not "100.0%" (display only; sorting uses the value).
+const homeTrim100 = t => t === '100.0%' ? '100%' : t;
 function renderLeaderboard(container, cfg){
   const rows = lbSort(cfg.rows, cfg.cols, cfg.sort, cfg.tie);
   if (!rows.length) { container.innerHTML = `<div class="empty-state">${cfg.empty || 'Nothing matches the current filters.'}</div>`; return; }
@@ -187,7 +189,7 @@ function renderLeaderboard(container, cfg){
     ids.forEach((c, k) => { h += `<td class="roster-frozen-td${k ? '' : ' roster-name-cell'}">${c.html(r)}</td>`; });
     cfg.cols.forEach(c => {
       const v = r[c.key];
-      const txt = c.text ? c.text(r) : (v === null || v === undefined ? '—' : c.fmt(v));
+      const txt = homeTrim100(c.text ? c.text(r) : (v === null || v === undefined ? '—' : c.fmt(v)));
       const st = cfg.state ? cfg.state(r, c) : null;
       let cell;
       if (st && st.kind !== 'faded') {          // below the faded band, or no attempts: gray, untinted, no number
