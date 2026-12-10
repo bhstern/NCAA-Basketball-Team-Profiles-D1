@@ -409,7 +409,8 @@ function homeAlign(){
   const ht = ft.querySelector('thead tr'), hp = fp.querySelector('thead tr');
   const h = Math.max(ht.getBoundingClientRect().height, hp.getBoundingClientRect().height);
   ht.style.height = hp.style.height = h + 'px';
-  const d = fp.getBoundingClientRect().top - ft.getBoundingClientRect().top;
+  // the tables themselves: a horizontal scrollbar above one table (styles.css) moves only that table
+  const d = fp.querySelector('table').getBoundingClientRect().top - ft.querySelector('table').getBoundingClientRect().top;
   if (d > 0) ct.style.paddingTop = d + 'px'; else if (d < 0) cp.style.paddingTop = -d + 'px';
 }
 
@@ -437,7 +438,7 @@ const PC = {
   ppg:pc('ppg'), ppp:pc('ppp_used'), ts:pc('ts'), p40:pc('pts_per_40'),
   efg:pc('efg'),
   a3:pMA('three_att_pg', 'three_made_pg', '3P M/A'), fg3:pc('three_fg_pct'),
-  a2:pMA('two_att_pg', 'two_made_pg', '2P M/A'), fg2:pc('two_fg_pct'),
+  a2:pMA('two_att_pg', 'two_made_pg', '2P M/A'), fg2:pc('two_fg_pct', {label:'2PT%'}),      // Home label only
   aft:pMA('ft_att_pg', 'ft_made_pg', 'FT M/A'), ftp:pc('ft_pct'),
   r3:pc('three_rate', {style:true}), rrim:pc('rim_rate', {style:true}), rmid:pc('midrange_rate', {style:true, label:'Mid Rate'}),
   ftr:pc('ft_rate'),       // FT Rate: quality (higher = better)
@@ -451,8 +452,8 @@ const PC = {
 };
 const HOME_PLAYER_GROUPS = [
   {name:'Impact', cols:[PC.bpm, PC.obpm, PC.dbpm, PC.ortg, PC.drtg, PC.usg]},
-  {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg]},
-  {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.ftr, PC.aft, PC.ftp]},
+  {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg, PC.ftr]},
+  {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.aft, PC.ftp]},
   // Shot Profile (Spec L): one group for volume, where the shots come from and how they go in
   {name:'Shot Profile', sort:'fga_pg', cols:[PC.fga, PC.rrim, PC.fgrim, PC.rmid, PC.fgmid, PC.r3, PC.fg3]},
   {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.tov, PC.usg]},

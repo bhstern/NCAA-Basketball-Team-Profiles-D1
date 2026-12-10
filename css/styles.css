@@ -1079,3 +1079,14 @@ select:focus{border-color:var(--accent);}
   #tab-home .home-id>.pf-link,#tab-home .home-id>span{white-space:nowrap;}   /* a long name never adds a line */
 }
 #home-player-note .explorer-sort-hint{margin-top:8px;}
+
+/* ── HOME (Spec M2) — the sort caption ("Min. 3.0 FGA/G") stays on one line under its header ── */
+#tab-home .home-floor-cap{white-space:nowrap;}
+
+/* ── HOME (Spec M2) — side by side, a table that scrolls sideways shows its scrollbar ABOVE it: the
+   scroll container is flipped vertically and the table flipped back (no scrollbar when nothing
+   overflows; homeAlign measures the tables themselves, so a scrollbar on one side only keeps rows level) ── */
+@media(min-width:769px){
+  #tab-home .home-table-wrap{transform:scaleY(-1);}
+  #tab-home .home-table-wrap>table{transform:scaleY(-1);}
+}
