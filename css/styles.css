@@ -1090,3 +1090,18 @@ select:focus{border-color:var(--accent);}
   #tab-home .home-table-wrap{transform:scaleY(-1);}
   #tab-home .home-table-wrap>table{transform:scaleY(-1);}
 }
+
+/* ── HOME (Spec N) — conference on the team record line; sticky header rows ── */
+.home-conf{display:inline-block;max-width:14ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;}
+/* side by side, a table that fits its panel (.home-fit, set by home.js) drops the Spec M2 flip and
+   its wrap stops being a scroll container, so the header row pins under the sticky site nav.
+   A table that scrolls sideways keeps the flip (scrollbar above) and has no sticky header. */
+@media(min-width:769px){
+  #tab-home .home-fit>.home-table-wrap{transform:none;overflow:visible;}
+  #tab-home .home-fit>.home-table-wrap>table{transform:none;}
+  #tab-home .home-fit .roster-table thead{position:static;}
+  #tab-home .home-fit .roster-table thead th{position:sticky;top:var(--home-sticky-top,52px);z-index:6;}
+  #tab-home .home-fit .roster-table thead th.roster-name-th{z-index:7;}
+  /* the sorted column's header tint is translucent: lay it over the solid header colour so rows never show through */
+  #tab-home .home-fit .roster-table thead th.explorer-col-sorted{background:linear-gradient(rgba(74,158,255,0.06),rgba(74,158,255,0.06)),var(--surface2)!important;}
+}

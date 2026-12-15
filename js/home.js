@@ -231,6 +231,15 @@ const HOME_FADE_RO = typeof ResizeObserver === 'function'
 function homeFadeUpdate(f){
   if (!f) return;
   const w = f.querySelector('.roster-table-wrap');
+  // Sticky header (Spec N, side by side only): a table that fits its panel gets .home-fit, whose
+  // wrap does not scroll and is not flipped (styles.css), so its header row pins under the site nav.
+  // A table that needs sideways scrolling keeps the Spec M2 flip (scrollbar above) and no sticky header.
+  const over = w.querySelector('table').getBoundingClientRect().width - w.clientWidth > 1;
+  f.classList.toggle('home-fit', !over);
+  if (f.dataset.fit !== String(!over)) {
+    f.dataset.fit = String(!over);
+    requestAnimationFrame(homeAlign);          // a scrollbar came or went: re-level the two tables
+  }
   f.classList.toggle('home-fade-on', w.scrollWidth - w.clientWidth - w.scrollLeft > 1);
 }
 function homeWatchFade(f){
@@ -368,7 +377,18 @@ function homeTeamSort(key){
 }
 function homeOpenTeam(name, panel='teams'){
   homeGA('home_click', {panel, target:'team', name});
-  goToTeamProfile(name, HOME.year);
+  homeGoTeam(name);
+}
+// Every Home link to a team lands on Team Profile's Team Stats view for the season on screen.
+// Team Profile keeps whichever sub-tab was last shown (nav.js profileSubTab), so a Roster visit
+// earlier in the session would stick: switch back to Stats first, inside the same route batch,
+// so the click is still one Back entry and its URL carries no sub=roster. Team Profile opened any
+// other way (its picker, Conference Context, Explorer, player pages) is untouched.
+function homeGoTeam(name){
+  routeBatch(() => {
+    if (profileSubTab() === 'roster') switchProfileSubTab('stats', document.getElementById('pst-stats'));
+    goToTeamProfile(name, HOME.year);
+  });
 }
 function homeTeamLink(name, panel, sub=''){
   return `<div style="display:flex;align-items:center;gap:6px">`
@@ -377,8 +397,18 @@ function homeTeamLink(name, panel, sub=''){
     + `onerror="if(this.dataset.full){this.onerror=null;this.style.visibility='hidden'}else{this.dataset.full='1';this.src=TDIR+'${sf(name)}.png'}"/>`
     + `<div class="home-id"><span class="pf-link" onclick="homeOpenTeam('${jsq(name)}','${panel}')">${name}</span>${sub}</div></div>`;
 }
+// Short conference name for the record line: the file's names are already short except a few
+// that end in " Conference" (United Athletic Conference, Metro Conference); CSS caps the width.
+const HOME_CONF_ABBR = {                                // chosen abbreviations (the full name stays in the title)
+  'Missouri Valley':'MVC', 'United Athletic Conference':'United', 'Conference USA':'CUSA', 'Mountain West':'MWC',
+  'America East':'AmEast', 'Atlantic Sun':'ASUN', 'Ohio Valley':'OVC', 'Independent':'Ind.', 'Northeast':'NEC',
+};
+const homeConfShort = c => HOME_CONF_ABBR[c] || String(c || '').replace(/ Conference$/, '');
 function homeTeamCell(r){
-  const rec = r.full_season_record ? `<span class="home-sub">${r.full_season_record}</span>` : '';
+  // "9-0 · Big Ten" while the Conference filter is All conferences; record only inside one conference
+  const conf = !HOME.filter.conf && r.conference
+    ? `${r.full_season_record ? ' · ' : ''}<span class="home-conf" title="${String(r.conference).replace(/"/g, '&quot;')}">${homeConfShort(r.conference)}</span>` : '';
+  const rec = r.full_season_record || conf ? `<span class="home-sub">${r.full_season_record || ''}${conf}</span>` : '';
   return homeTeamLink(r.team_name, 'teams', rec);
 }
 function homeRenderTeams(){
@@ -408,6 +438,8 @@ function homeAlign(){
   ct.style.paddingTop = cp.style.paddingTop = '';    // padding, not margin: a margin collapses into the filter row's
   [ft, fp].forEach(f => { if (f) f.querySelector('thead tr').style.height = ''; });
   if (HOME_MQ.matches || !ft || !fp || !document.getElementById('tab-home').classList.contains('active')) return;
+  const nav = document.querySelector('nav');           // sticky site nav: pinned headers sit just below it
+  document.getElementById('tab-home').style.setProperty('--home-sticky-top', (nav ? nav.getBoundingClientRect().height : 0) + 'px');
   const ht = ft.querySelector('thead tr'), hp = fp.querySelector('thead tr');
   const h = Math.max(ht.getBoundingClientRect().height, hp.getBoundingClientRect().height);
   ht.style.height = hp.style.height = h + 'px';
@@ -448,17 +480,20 @@ const PC = {
   fga:pc('fga_pg', {label:'FGA/G', noPct:true, fmt:v => fmtNumE(v, 1), tipText:'Field-goal attempts per game.'}),
   // zone FG% (Explorer format); floors on the stored zone attempts per game (HOME_FLOORS)
   fgrim:pc('rim_fg_pct', {label:'Rim FG%'}), fgmid:pc('midrange_fg_pct', {label:'Mid FG%'}),
+  // MPG: the stored minutes_per_game, Explorer format (1 decimal); neutral like FGA/G, no floor
+  mpg:pc('minutes_per_game', {label:'MPG', noPct:true, fmt:v => fmtNumE(v, 1), tipText:'Minutes per game.'}),
   ast:pc('astpg'), ato:pc('ast_tov_ratio'), astp:pc('ast_pct'), tov:pc('tov_pct', {asc:true}),
   reb:pc('rebpg'), orp:pc('or_pct'), drp:pc('dr_pct'), r40:pc('reb_per_40'),
   stl:pc('stlpg'), blk:pc('blkpg'), stlp:pc('stl_pct'), blkp:pc('blk_pct'), stk:pc('stocks_per_40'),
 };
 const HOME_PLAYER_GROUPS = [
-  {name:'Impact', cols:[PC.bpm, PC.obpm, PC.dbpm, PC.ortg, PC.drtg, PC.usg]},
-  {name:'Scoring', cols:[PC.ppg, PC.ppp, PC.ts, PC.p40, PC.usg, PC.ftr]},
+  // Spec N: context columns (MPG, USG%) lead; `sort` keeps each group's default sort column
+  {name:'Impact', sort:'bpm', cols:[PC.mpg, PC.usg, PC.bpm, PC.obpm, PC.dbpm, PC.ortg, PC.drtg]},
+  {name:'Scoring', sort:'ppg', cols:[PC.usg, PC.ppg, PC.ppp, PC.ts, PC.p40, PC.ftr]},
   {name:'Shooting', cols:[PC.efg, PC.a3, PC.fg3, PC.a2, PC.fg2, PC.aft, PC.ftp]},
   // Shot Profile (Spec L): one group for volume, where the shots come from and how they go in
   {name:'Shot Profile', sort:'fga_pg', cols:[PC.fga, PC.rrim, PC.fgrim, PC.rmid, PC.fgmid, PC.r3, PC.fg3]},
-  {name:'Playmaking', cols:[PC.ast, PC.ato, PC.astp, PC.tov, PC.usg]},
+  {name:'Playmaking', sort:'astpg', cols:[PC.usg, PC.ast, PC.ato, PC.astp, PC.tov]},
   {name:'Rebounding', cols:[PC.reb, PC.orp, PC.drp, PC.r40]},
   {name:'Defense', cols:[PC.dbpm, PC.drtg, PC.stl, PC.blk, PC.stlp, PC.blkp, PC.stk]},
 ];
@@ -652,7 +687,7 @@ function homeLeader(rows, col){
 }
 function homeLiveFacts(){
   const rows = homeScoped(HOME.teams);
-  const link = r => `<span class="pf-link" onclick="goToTeamProfile('${jsq(r.team_name)}', HOME.year)">${r.team_name}</span>`;
+  const link = r => `<span class="pf-link" onclick="homeGoTeam('${jsq(r.team_name)}')">${r.team_name}</span>`;
   const where = HOME.filter.conf ? ` in ${HOME.filter.conf}`
     : ({power:' among Power teams', mid:' among Mid-Major teams'}[HOME.filter.scope] || '');
   const facts = [];
