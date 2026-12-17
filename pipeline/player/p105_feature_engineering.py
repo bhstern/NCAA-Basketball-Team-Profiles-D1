@@ -2,7 +2,8 @@
 p105 — Player-level feature engineering (one season)
 ----------------------------------------------------
 Year-scoped port of Scripts/105_master_player_dataset_feature_engineering.py. The body
-below is the original, unchanged, except for the marked ONE-SEASON PORT blocks.
+below is the original, unchanged, except for the marked ONE-SEASON PORT blocks and the
+TEMPO FIX (possessions, ppp_used, the three_p_per_100 fallback).
 
 Major components:
     • Hybrid player IDs (readable + short hash)
@@ -34,6 +35,24 @@ from pipeline import conferences, guard
 from pipeline.player import history, torvik_ids
 from pipeline.player.ids import add_player_ids
 from pipeline.stage import stage_main
+
+
+def poss_on_floor(minutes_played, raw_tempo):
+    """The team's possessions while the player was on the floor. RAW tempo: an actual count."""
+    return (minutes_played / 40) * raw_tempo
+
+
+def ppp_used(total_points, usage_pct, minutes_played, raw_tempo):
+    """Points per possession used. Usage % is a share of the team's possessions WHILE ON THE
+    FLOOR. NaN when there are no possessions used."""
+    poss_used = (usage_pct / 100) * poss_on_floor(minutes_played, raw_tempo)
+    return total_points / poss_used.where(poss_used > 0)
+
+
+def three_att_per_100(three_pa, minutes_played, raw_tempo):
+    """3PA per 100 possessions on the floor (Torvik's three_p_per_100). NaN without minutes."""
+    poss = poss_on_floor(minutes_played, raw_tempo)
+    return three_pa / poss.where(poss > 0) * 100
 
 
 def run(year, paths):
@@ -112,7 +131,7 @@ def run(year, paths):
     team_keep = [
         "team", "year", "conference",
         "full_season_games",
-        "adj_oe", "adj_de", "adj._t",
+        "adj_oe", "adj_de", "adj._t", "raw_t",
         "efg_rate_off", "off_rim_rate_total", "off_threes_rate_total",
         "pts_off_est", "off_fga", "fta_off_est"
     ]
@@ -295,17 +314,21 @@ def run(year, paths):
     # ============================================================
     df["ast_tov_ratio"] = df["ast_to_ratio"].replace(0, np.nan)
 
-    df["possessions"] = df["full_season_games"] * df["team_adj_t"]
+    # TEMPO FIX (Dec 2026), deliberate changes from the original script. Possession counts use the
+    # RAW tempo (adjusted tempo is a pace rating). ppp_used divided by usage x the team's
+    # FULL-SEASON possessions, which deflated it by the player's minutes share. The
+    # three_p_per_100 fallback divided MAKES by full-season possessions; the stat is attempts
+    # per 100 possessions on the floor.
+    df["possessions"] = df["full_season_games"] * df["raw_t"]
 
-    df["ppp_used"] = df["total_points"] / (
-        (df["usage_pct"]/100) * df["possessions"].replace(0, np.nan)
-    )
+    df["ppp_used"] = ppp_used(df["total_points"], df["usage_pct"], df["minutes_played"], df["raw_t"])
 
     df["oprpg"] = df["prpg"] - df["dprpg"]
 
     df["three_p_per_100"] = df["three_p_per_100"].fillna(
-        (df["three_pm"] / df["possessions"].replace(0, np.nan)) * 100
+        three_att_per_100(df["three_pa"], df["minutes_played"], df["raw_t"])
     )
+    df = df.drop(columns=["raw_t"])          # an input only: the output columns are unchanged
 
     df["tov_sensitivity"] = df["tov_pct"] * (df["usage_pct"]/100)
     df["foul_sensitivity"] = df["fc_40"] / (df["minutes_per_game"] + EPS)

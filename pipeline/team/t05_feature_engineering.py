@@ -173,8 +173,10 @@ def run(year, paths):
     # FULL-SEASON POSSESSIONS + PER-POSSESSION SHOT METRICS
     # ============================================================
 
+    # TEMPO FIX (Dec 2026), a deliberate change from the original script: possession counts use the
+    # RAW tempo (possessions actually played). Adjusted tempo is a pace rating, not a count.
     merged["full_season_possessions"] = (
-        merged["adj._t"] * merged["full_season_games"]
+        merged["raw_t"] * merged["full_season_games"]
     ).replace(0, 1)
 
     for side in sides:

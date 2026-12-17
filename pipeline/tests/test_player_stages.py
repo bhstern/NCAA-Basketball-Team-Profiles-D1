@@ -149,6 +149,32 @@ def test_build_refuses_to_overwrite_an_existing_index(tmp_path):
 
 
 # ============================================================
+# p105 — possession-based stats (raw tempo, on-floor possessions)
+# ============================================================
+
+def test_ppp_used_counts_only_possessions_on_the_floor():
+    from pipeline.player.p105_feature_engineering import ppp_used
+    # 20% usage, 70 possessions per 40: 400 minutes -> 140 possessions used
+    full = pd.DataFrame({"pts": [140.0, 70.0], "usg": [20.0, 20.0], "min": [400.0, 200.0], "tempo": [70.0, 70.0]})
+    got = ppp_used(full.pts, full.usg, full["min"], full.tempo)
+    assert got.tolist() == pytest.approx([1.0, 1.0])      # same efficiency, half the minutes: same PPP
+
+
+def test_ppp_used_is_null_without_possessions_used():
+    from pipeline.player.p105_feature_engineering import ppp_used
+    d = pd.DataFrame({"pts": [0.0, 2.0, 3.0], "usg": [20.0, 0.0, 20.0], "min": [0.0, 40.0, 40.0], "tempo": [70.0] * 3})
+    got = ppp_used(d.pts, d.usg, d["min"], d.tempo)
+    assert got.isna().tolist() == [True, True, False]     # never inf
+
+
+def test_three_att_per_100_uses_attempts_and_on_floor_possessions():
+    from pipeline.player.p105_feature_engineering import three_att_per_100
+    d = pd.DataFrame({"tpa": [14.0, 0.0], "min": [80.0, 0.0], "tempo": [70.0, 70.0]})
+    got = three_att_per_100(d.tpa, d["min"], d.tempo)     # 80 minutes = 140 possessions
+    assert got[0] == pytest.approx(10.0) and pd.isna(got[1])
+
+
+# ============================================================
 # Leg A is positional: a row-order drift must show up as differing cells
 # ============================================================
 

@@ -8,7 +8,7 @@ const ROSTER_TIPS = {
   astpg:          'Assists per game.',
   stlpg:          'Steals per game.',
   blkpg:          'Blocks per game.',
-  ts:             'True Shooting % — overall scoring efficiency accounting for 2PT, 3PT, and free throws. Formula: PTS / (2 × (FGA + 0.44 × FTA)).',
+  ts:             'True Shooting % — overall scoring efficiency accounting for 2PT, 3PT, and free throws. Formula: PTS / (2 × (FGA + 0.475 × FTA)).',
   efg:            'Effective FG% — weights 3-pointers appropriately. Formula: (FGM + 0.5 × 3PM) / FGA.',
   usage_pct:      'Usage % — share of team possessions used by this player while on the floor (shots, free throws, turnovers).',
   prpg:           "Torvik's PRPG! (PORPAGATU!) — offensive value added above replacement per game, adjusted for usage and opponent strength.",
